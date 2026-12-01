@@ -30,6 +30,7 @@ export function GatewayDashboard() {
     isLaunching,
     launchingProviderId,
     isStopping,
+    shutdownProgress,
     isSwitching,
     switchingTargetId,
     switchError,
@@ -38,6 +39,9 @@ export function GatewayDashboard() {
     scanApplications,
     launchProvider,
     stopProvider,
+    forceStopProvider,
+    authorizeManagedProvider,
+    revokeManagedProvider,
     switchProvider,
     updateSettings,
   } = useUI();
@@ -47,9 +51,18 @@ export function GatewayDashboard() {
   const discoveryResult = discoverySnapshot?.results.find((r) => r.provider_id === selectedProvider);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingSwitchProviderId, setPendingSwitchProviderId] = useState<ProviderId | null>(null);
+  const [confirmingAuth, setConfirmingAuth] = useState(false);
 
-  // Compute active running providers
-  const runningProviders = PROVIDERS.filter((p) => managedApps[p.id]?.lifecycle_state === 'running');
+  // Compute active running providers (including starting, stopping, and uncooperative processes that failed shutdown)
+  const runningProviders = PROVIDERS.filter((p) => {
+    const a = managedApps[p.id];
+    return (
+      a?.lifecycle_state === 'running' ||
+      a?.lifecycle_state === 'starting' ||
+      a?.lifecycle_state === 'stopping' ||
+      (a?.lifecycle_state === 'error' && a?.process != null)
+    );
+  });
   const otherRunningProviders = runningProviders.filter((p) => p.id !== selectedProvider);
   const isAnyStopping = Object.values(isStopping).some(Boolean);
   const isBusy = isLaunching || isSwitching || isAnyStopping || isScanning;
@@ -150,6 +163,36 @@ export function GatewayDashboard() {
     }
   };
 
+  const handleForceStop = async () => {
+    setActionError(null);
+    clearSwitchError();
+    try {
+      await forceStopProvider(selectedProvider);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAuthorize = async () => {
+    setActionError(null);
+    clearSwitchError();
+    try {
+      await authorizeManagedProvider(selectedProvider);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRevoke = async () => {
+    setActionError(null);
+    clearSwitchError();
+    try {
+      await revokeManagedProvider(selectedProvider);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleScan = async () => {
     setActionError(null);
     clearSwitchError();
@@ -157,9 +200,16 @@ export function GatewayDashboard() {
   };
 
   const isConfirmed = discoveryResult?.status === 'confirmed';
-  const isInstalled = appState?.lifecycle_state === 'installed' || isConfirmed;
-  const isRunning = appState?.lifecycle_state === 'running';
-  const displayError = actionError || switchError;
+  const isRunning =
+    appState?.lifecycle_state === 'running' ||
+    appState?.lifecycle_state === 'starting' ||
+    appState?.lifecycle_state === 'stopping' ||
+    (appState?.lifecycle_state === 'error' && appState?.process != null);
+  const isWindowClosed = isRunning && Boolean(appState?.shutdown_diagnostics?.window_closed);
+  const isShutdownIncomplete = appState?.lifecycle_state === 'error' || appState?.shutdown_diagnostics?.shutdown_stage === 'incomplete';
+  const isApplicationStopped = !isRunning && (appState?.lifecycle_state === 'installed' || appState?.shutdown_diagnostics?.shutdown_stage === 'completed');
+  const isInstalled = appState?.lifecycle_state === 'installed' || isConfirmed || isRunning;
+  const displayError = actionError || switchError || (appState?.lifecycle_state === 'error' ? appState.error_message : null);
 
   return (
     <div className="gateway-dashboard">
@@ -182,7 +232,7 @@ export function GatewayDashboard() {
             {discoveryResult?.status === 'confirmed' ? (
               <span className="status-pill installed">
                 <span className="status-indicator-dot" />
-                Detected (Snap)
+                {discoveryResult?.source === 'windows_app' ? 'Detected (Windows)' : discoveryResult?.source === 'snap' ? 'Detected (Snap)' : 'Detected'}
               </span>
             ) : discoveryResult?.status === 'ambiguous' ? (
               <span className="status-pill ambiguous" title={discoveryResult.details || undefined}>
@@ -192,7 +242,7 @@ export function GatewayDashboard() {
             ) : discoveryResult?.status === 'unavailable' ? (
               <span className="status-pill unavailable" title="Snap tooling unavailable">
                 <span className="status-indicator-dot" />
-                Snap Unavailable
+                {discoverySnapshot?.platform === 'windows' ? 'Unavailable' : 'Snap Unavailable'}
               </span>
             ) : (
               <span className="status-pill not_installed">
@@ -202,9 +252,34 @@ export function GatewayDashboard() {
             )}
 
             {isRunning && (
-              <span className="status-pill running">
+              <span
+                className={`status-pill ${
+                  isShutdownIncomplete
+                    ? 'ambiguous'
+                    : isWindowClosed
+                    ? 'ambiguous'
+                    : appState?.lifecycle_state === 'starting' || appState?.lifecycle_state === 'stopping'
+                    ? 'ambiguous'
+                    : 'running'
+                }`}
+              >
                 <span className="status-indicator-dot" />
-                Running
+                {isStopping[selectedProvider]
+                  ? (shutdownProgress[selectedProvider] || 'Stopping…')
+                  : isShutdownIncomplete
+                  ? 'Shutdown Incomplete'
+                  : isWindowClosed
+                  ? 'Window Closed (Processes Active)'
+                  : appState?.lifecycle_state === 'starting'
+                  ? 'Starting'
+                  : 'Running'}
+              </span>
+            )}
+
+            {isApplicationStopped && appState?.shutdown_diagnostics?.shutdown_stage === 'completed' && (
+              <span className="status-pill installed">
+                <span className="status-indicator-dot" />
+                Application Stopped
               </span>
             )}
 
@@ -304,7 +379,7 @@ export function GatewayDashboard() {
                       </span>
                     )}
                     <span className="discovery-meta-badge">
-                      Source: <strong>{discoveryResult?.source || 'Snap Package'}</strong>
+                      Source: <strong>{discoveryResult?.source === 'windows_app' ? 'Windows App' : discoveryResult?.source || 'Native Application'}</strong>
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
@@ -358,7 +433,7 @@ export function GatewayDashboard() {
                       {isStopping[selectedProvider] ? (
                         <>
                           <RefreshCw size={15} className="spinning" />
-                          <span>Stopping…</span>
+                          <span>{shutdownProgress[selectedProvider] || 'Stopping…'}</span>
                         </>
                       ) : (
                         <>
@@ -367,7 +442,42 @@ export function GatewayDashboard() {
                         </>
                       )}
                     </button>
+                    {appState?.lifecycle_state === 'error' && isRunning && (
+                      <button
+                        className="stop-btn force-stop"
+                        onClick={handleForceStop}
+                        disabled={isBusy}
+                        style={{ backgroundColor: '#e11d48', color: '#fff', marginLeft: '8px' }}
+                        title="Controlled force termination of uncooperative application fleet"
+                      >
+                        <AlertCircle size={15} />
+                        <span>Force Terminate</span>
+                      </button>
+                    )}
                   </div>
+
+                  {isWindowClosed && (
+                    <div
+                      className="gateway-window-closed-banner"
+                      style={{
+                        marginTop: '12px',
+                        padding: '10px 14px',
+                        background: 'rgba(245, 158, 11, 0.1)',
+                        border: '1px solid rgba(245, 158, 11, 0.3)',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <AlertCircle size={16} color="#f59e0b" />
+                      <div>
+                        <strong style={{ color: '#f59e0b' }}>Window Closed: </strong>
+                        <span>Application GUI is closed, but background processes remain active in Windows Task Manager. Use Stop Process or Force Terminate to release resources.</span>
+                      </div>
+                    </div>
+                  )}
 
                   {isRunning && appState?.process && (
                     <div className="discovery-meta-row" style={{ marginTop: '8px' }}>
@@ -380,8 +490,185 @@ export function GatewayDashboard() {
                         </span>
                       )}
                       <span className="discovery-meta-badge">
-                        Ownership: <strong>{appState.process.ownership === 'started_by_ai_hub' ? 'AI-Hub Managed' : 'External'}</strong>
+                        Ownership:{' '}
+                        <strong>
+                          {appState.process.ownership === 'started_by_ai_hub'
+                            ? 'AI-Hub Managed'
+                            : appState.process.ownership === 'pre_existing_user_managed'
+                            ? 'AI-Hub Authorized (Pre-Existing)'
+                            : appState.process.ownership === 'discovered_unmanaged'
+                            ? 'Pre-Existing (Unmanaged)'
+                            : 'External'}
+                        </strong>
                       </span>
+                    </div>
+                  )}
+
+                  {isRunning && appState?.process?.ownership === 'discovered_unmanaged' && (
+                    <div
+                      className="gateway-authorization-banner"
+                      style={{
+                        marginTop: '12px',
+                        padding: '12px',
+                        background: 'rgba(234, 179, 8, 0.1)',
+                        border: '1px solid rgba(234, 179, 8, 0.3)',
+                        borderRadius: '6px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                        <ShieldCheck size={16} color="#eab308" />
+                        <strong style={{ color: '#eab308' }}>Pre-Existing Application Detected</strong>
+                      </div>
+                      <p style={{ margin: '0 0 8px 0', fontSize: '13px', color: 'var(--text-secondary)' }}>
+                        This application was running before AI-Hub started. Detection alone does not grant termination permission. Authorize AI-Hub to manage and terminate this verified process when Stop or Resource Saver requires it.
+                      </p>
+                      {confirmingAuth ? (
+                        <div style={{ marginTop: '8px', padding: '10px', background: 'rgba(0,0,0,0.2)', borderRadius: '4px' }}>
+                          <p style={{ margin: '0 0 8px 0', fontSize: '12px', color: '#fef08a' }}>
+                            <strong>Confirm Authorization:</strong> Enabling management authorizes AI-Hub to close and force-terminate verified processes for {providerMeta.name} (PID: {appState?.process?.pid}) when Stop or Resource Saver requires it.
+                          </p>
+                          <div style={{ display: 'flex', gap: '8px' }}>
+                            <button
+                              type="button"
+                              className="authorize-confirm-btn"
+                              onClick={async () => {
+                                setConfirmingAuth(false);
+                                await handleAuthorize();
+                              }}
+                              disabled={isBusy}
+                              style={{
+                                padding: '6px 14px',
+                                background: '#22c55e',
+                                color: '#000',
+                                border: 'none',
+                                borderRadius: '4px',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Confirm Authorization
+                            </button>
+                            <button
+                              type="button"
+                              className="authorize-cancel-btn"
+                              onClick={() => setConfirmingAuth(false)}
+                              disabled={isBusy}
+                              style={{
+                                padding: '6px 12px',
+                                background: 'transparent',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-color)',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="authorize-btn"
+                          onClick={() => setConfirmingAuth(true)}
+                          disabled={isBusy}
+                          style={{
+                            padding: '6px 14px',
+                            background: '#eab308',
+                            color: '#000',
+                            border: 'none',
+                            borderRadius: '4px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Authorize AI-Hub Management
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isRunning && appState?.process?.ownership === 'pre_existing_user_managed' && (
+                    <div
+                      className="gateway-authorization-banner"
+                      style={{
+                        marginTop: '12px',
+                        padding: '8px 12px',
+                        background: 'rgba(34, 197, 94, 0.1)',
+                        border: '1px solid rgba(34, 197, 94, 0.3)',
+                        borderRadius: '6px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <ShieldCheck size={16} color="#22c55e" />
+                        <span style={{ fontSize: '13px', color: '#22c55e' }}>
+                          Management Authorized by User (Pre-Existing Application)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRevoke}
+                        disabled={isBusy}
+                        style={{
+                          padding: '4px 8px',
+                          background: 'transparent',
+                          color: 'var(--text-muted)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  )}
+
+                  {appState?.shutdown_diagnostics && (
+                    <div
+                      className="shutdown-diagnostics-card"
+                      style={{
+                        marginTop: '12px',
+                        padding: '10px 14px',
+                        background: 'rgba(255, 255, 255, 0.03)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, marginBottom: '6px', color: 'var(--text-primary)', display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Shutdown Diagnostics</span>
+                        <span style={{ fontSize: '11px', color: appState.shutdown_diagnostics.shutdown_stage === 'completed' ? '#22c55e' : '#f59e0b' }}>
+                          {appState.shutdown_diagnostics.shutdown_stage === 'completed'
+                            ? 'Application Stopped'
+                            : appState.shutdown_diagnostics.shutdown_stage === 'window_closed'
+                            ? 'Window Closed'
+                            : 'Shutdown Incomplete'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '6px', color: 'var(--text-secondary)' }}>
+                        <div>Stage: <strong>{appState.shutdown_diagnostics.shutdown_stage}</strong></div>
+                        <div>Graceful: <strong>{appState.shutdown_diagnostics.graceful_result}</strong></div>
+                        <div>Force Result: <strong>{appState.shutdown_diagnostics.force_result ?? 'none'}</strong></div>
+                        <div>
+                          Force Authorized: <strong>{appState.shutdown_diagnostics.force_authorized ? 'Yes' : 'No'}</strong>
+                        </div>
+                        <div>
+                          Main Process: <strong>{appState.shutdown_diagnostics.main_alive ? `Alive (PID: ${appState.shutdown_diagnostics.main_pid ?? 'unknown'})` : 'Terminated'}</strong>
+                        </div>
+                        <div>
+                          Remaining: <strong>{appState.shutdown_diagnostics.remaining_process_count} process(es)</strong>
+                          {appState.shutdown_diagnostics.remaining_pids.length > 0 && ` (${appState.shutdown_diagnostics.remaining_pids.join(', ')})`}
+                        </div>
+                      </div>
+                      {appState.shutdown_diagnostics.failure_reason && (
+                        <div style={{ marginTop: '6px', color: '#f43f5e' }}>
+                          Reason: {appState.shutdown_diagnostics.failure_reason}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -513,9 +800,13 @@ export function GatewayDashboard() {
               const isSelected = selectedProvider === p.id;
               const pState = managedApps[p.id];
               const cardConfirmed = disc?.status === 'confirmed';
-              const cardInstalled = pState?.lifecycle_state === 'installed' || cardConfirmed || pState?.lifecycle_state === 'running';
               const cardAmbiguous = disc?.status === 'ambiguous';
-              const cardRunning = pState?.lifecycle_state === 'running';
+              const cardRunning =
+                pState?.lifecycle_state === 'running' ||
+                pState?.lifecycle_state === 'starting' ||
+                pState?.lifecycle_state === 'stopping' ||
+                (pState?.lifecycle_state === 'error' && pState?.process != null);
+              const cardInstalled = pState?.lifecycle_state === 'installed' || cardConfirmed || cardRunning;
               const isThisLaunching = isLaunching && launchingProviderId === p.id;
               const isThisSwitching = isSwitching && switchingTargetId === p.id;
               const isOldStopping = isSwitching && cardRunning && switchingTargetId !== p.id;
@@ -543,12 +834,12 @@ export function GatewayDashboard() {
                     <div className="fleet-name-wrap">
                       <span className="fleet-name">{p.name}</span>
                       <span className="fleet-vendor">
-                        {disc?.version ? `v${disc.version} • Snap` : p.description}
+                        {disc?.version ? `v${disc.version} • ${disc.source === 'windows_app' ? 'Windows' : 'Snap'}` : p.description}
                       </span>
                     </div>
                     <div className="fleet-badge-wrap">
                       {disc?.status === 'confirmed' ? (
-                        <span className="fleet-installed-tag" title={`Confirmed Snap: ${disc.matched_package}`}>
+                        <span className="fleet-installed-tag" title={disc.source === 'windows_app' ? `Confirmed Windows App: ${disc.matched_package}` : `Confirmed Snap: ${disc.matched_package}`}>
                           <CheckCircle2 size={13} />
                           <span>Detected</span>
                         </span>
@@ -566,6 +857,12 @@ export function GatewayDashboard() {
                         <span className="fleet-missing-tag" title="Not found on system">
                           <XCircle size={13} />
                           <span>Not Installed</span>
+                        </span>
+                      )}
+                      {cardRunning && pState?.process?.ownership === 'discovered_unmanaged' && (
+                        <span className="fleet-ambiguous-tag" title="Pre-existing process, not yet authorized for AI-Hub management">
+                          <AlertCircle size={13} />
+                          <span>Unmanaged</span>
                         </span>
                       )}
                     </div>

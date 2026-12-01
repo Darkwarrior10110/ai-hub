@@ -204,7 +204,7 @@ impl ProcessLauncher for OsProcessLauncher {
         })
     }
 
-    fn send_signal(&self, pid: u32, signal: i32) -> Result<(), RuntimeError> {
+    fn send_signal(&self, pid: u32, _signal: i32) -> Result<(), RuntimeError> {
         if pid == 0 || pid > 4_194_304 {
             return Err(RuntimeError::Internal(format!(
                 "Refusing to signal invalid process PID {pid}"
@@ -213,13 +213,13 @@ impl ProcessLauncher for OsProcessLauncher {
 
         #[cfg(unix)]
         {
-            let ret = unsafe { libc::kill(pid as libc::pid_t, signal) };
+            let ret = unsafe { libc::kill(pid as libc::pid_t, _signal) };
             if ret == 0 {
                 // If the process is a leader of its own process group, deliver signal to group as well
                 let pgrp = unsafe { libc::getpgid(pid as libc::pid_t) };
                 let my_pgrp = unsafe { libc::getpgrp() };
                 if pgrp == pid as libc::pid_t && pgrp != my_pgrp {
-                    unsafe { libc::kill(-pgrp, signal) };
+                    unsafe { libc::kill(-pgrp, _signal) };
                 }
                 Ok(())
             } else {
@@ -229,7 +229,7 @@ impl ProcessLauncher for OsProcessLauncher {
                     Ok(())
                 } else {
                     Err(RuntimeError::ShutdownFailed(format!(
-                        "Failed to send signal {signal} to PID {pid}: {err}"
+                        "Failed to send signal {_signal} to PID {pid}: {err}"
                     )))
                 }
             }
@@ -327,6 +327,7 @@ impl RuntimePlatform for LinuxRuntime {
                 total_packages_scanned: 0,
                 results,
                 diagnostics: Some("Snap tooling unavailable in PATH".to_string()),
+                platform: Some("linux".to_string()),
             });
         }
 
@@ -344,6 +345,7 @@ impl RuntimePlatform for LinuxRuntime {
                     total_packages_scanned: packages.len(),
                     results,
                     diagnostics: None,
+                    platform: Some("linux".to_string()),
                 })
             }
             Err(e) => {
@@ -368,6 +370,7 @@ impl RuntimePlatform for LinuxRuntime {
                     total_packages_scanned: 0,
                     results,
                     diagnostics: Some(error_desc),
+                    platform: Some("linux".to_string()),
                 })
             }
         }
@@ -550,10 +553,10 @@ impl RuntimePlatform for LinuxRuntime {
         graceful_timeout_secs: u32,
         _allow_force: bool,
     ) -> Result<bool, RuntimeError> {
-        if process.ownership != ProcessOwnership::StartedByAIHub {
+        if !process.ownership.can_terminate() {
             return Err(RuntimeError::ProcessOwnershipUnknown(format!(
-                "Cannot stop process PID {}: ownership is not StartedByAIHub",
-                process.pid
+                "Cannot stop process PID {}: ownership {:?} is not authorized for termination",
+                process.pid, process.ownership
             )));
         }
 
@@ -688,6 +691,7 @@ impl RuntimePlatform for LinuxRuntime {
             system_memory: Some(sys_mem),
             memory_pressure_warning: warning,
             memory_pressure_message: message,
+            platform: Some("linux".to_string()),
             timestamp_ms: now_ms,
             ..Default::default()
         })

@@ -600,5 +600,669 @@ describe('GatewayLaunch Milestone 3 Frontend Integration', () => {
       expect(isStale(responses[0])).toBe(true);  // Stale poll dropped!
       expect(isStale(responses[1])).toBe(false); // Current state accepted!
     });
+
+    it('should correctly handle Windows discovery results and metadata', async () => {
+      // @ts-expect-error simulate window
+      globalThis.window = globalThis;
+      // @ts-expect-error simulate __TAURI_INTERNALS__
+      globalThis.__TAURI_INTERNALS__ = {};
+
+      vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+        if (cmd === 'discover_all_providers') {
+          return {
+            is_snap_available: false,
+            scanned_at_ms: Date.now(),
+            total_packages_scanned: 1,
+            platform: 'windows',
+            results: [
+              {
+                provider_id: 'chatgpt',
+                status: 'confirmed',
+                match_confidence: 'confirmed',
+                source: 'windows_app',
+                matched_package: 'ChatGPT.exe',
+                version: '1.2024.0',
+                executable_path: 'C:\\Program Files\\ChatGPT\\ChatGPT.exe',
+                details: 'Discovered native Windows application',
+              },
+            ],
+            diagnostics: 'Native Windows application discovery (Registry + Filesystem)',
+          };
+        }
+        throw new Error(`Unexpected command: ${cmd}`);
+      });
+
+      const snapshot = await gatewayService.discoverAllProviders();
+      expect(snapshot.platform).toBe('windows');
+      expect(snapshot.is_snap_available).toBe(false);
+      expect(snapshot.results[0].source).toBe('windows_app');
+      expect(snapshot.results[0].matched_package).toBe('ChatGPT.exe');
+      expect(snapshot.results[0].executable_path).toBe('C:\\Program Files\\ChatGPT\\ChatGPT.exe');
+    });
+
+    it('should validate Windows candidate executables in provider catalog', async () => {
+      // @ts-expect-error simulate window
+      globalThis.window = globalThis;
+      // @ts-expect-error simulate __TAURI_INTERNALS__
+      globalThis.__TAURI_INTERNALS__ = {};
+
+      vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+        if (cmd === 'list_providers') {
+          return [
+            {
+              id: 'chatgpt',
+              name: 'ChatGPT',
+              description: 'OpenAI ChatGPT desktop application',
+              vendor: 'OpenAI',
+              accent_color: '#10a37f',
+              supported_platforms: ['linux', 'windows', 'macos'],
+              candidate_snap_names: ['chatgpt-desktop'],
+              candidate_desktop_ids: ['chatgpt.desktop'],
+              candidate_executables: ['/snap/bin/chatgpt-desktop'],
+              candidate_windows_executables: ['ChatGPT.exe', 'chatgpt.exe'],
+              candidate_windows_registry_keys: ['ChatGPT', 'OpenAI ChatGPT'],
+            },
+          ];
+        }
+        throw new Error(`Unexpected command: ${cmd}`);
+      });
+
+      const providers = await gatewayService.listProviders();
+      expect(providers[0].candidate_windows_executables).toContain('ChatGPT.exe');
+      expect(providers[0].candidate_windows_registry_keys).toContain('ChatGPT');
+    });
+
+    it('should launch ChatGPT and adopt child process transitioning state to running', async () => {
+      // @ts-expect-error simulate window
+      globalThis.window = globalThis;
+      // @ts-expect-error simulate __TAURI_INTERNALS__
+      globalThis.__TAURI_INTERNALS__ = {};
+
+      vi.mocked(tauriCore.invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'launch_provider') {
+          const req = args as { providerId: ProviderId };
+          return {
+            provider_id: req.providerId,
+            status: 'running',
+            process: {
+              pid: 24500,
+              process_name: 'ChatGPT Classic.exe',
+              start_time_ms: 1700000000000,
+              ownership: 'started_by_ai_hub',
+            },
+            details: 'Windows process spawned (PID 24500, adopted from launcher 12000)',
+            launched_at_ms: 1700000000000,
+          };
+        }
+        if (cmd === 'get_provider_state') {
+          return {
+            provider_id: 'chatgpt',
+            lifecycle_state: 'running',
+            is_active: true,
+            process: {
+              pid: 24500,
+              process_name: 'ChatGPT Classic.exe',
+              ownership: 'started_by_ai_hub',
+            },
+            last_state_change_ms: 1700000000000,
+          };
+        }
+        throw new Error('Unexpected command: ' + cmd);
+      });
+
+      const launchResult = await gatewayService.launchProvider('chatgpt');
+      expect(launchResult.status).toBe('running');
+      expect(launchResult.process?.pid).toBe(24500);
+      expect(launchResult.process?.process_name).toBe('ChatGPT Classic.exe');
+      expect(launchResult.process?.ownership).toBe('started_by_ai_hub');
+
+      const appState = await gatewayService.getProviderState('chatgpt');
+      expect(appState.lifecycle_state).toBe('running');
+      expect(appState.is_active).toBe(true);
+      expect(appState.process?.pid).toBe(24500);
+    });
+
+    it('should launch Gemini delegating to GeminiAppLauncher and retain running state across discovery', async () => {
+      // @ts-expect-error simulate window
+      globalThis.window = globalThis;
+      // @ts-expect-error simulate __TAURI_INTERNALS__
+      globalThis.__TAURI_INTERNALS__ = {};
+
+      let geminiState = {
+        provider_id: 'gemini' as ProviderId,
+        lifecycle_state: 'installed' as const,
+        is_active: false,
+        process: null as null | { pid: number; process_name: string; ownership: string },
+        last_state_change_ms: 1000,
+      };
+
+      vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+        if (cmd === 'launch_provider') {
+          geminiState = {
+            provider_id: 'gemini',
+            lifecycle_state: 'running',
+            is_active: true,
+            process: {
+              pid: 35000,
+              process_name: 'GeminiAppLauncher.exe',
+              ownership: 'started_by_ai_hub',
+            },
+            last_state_change_ms: 2000,
+          };
+          return {
+            provider_id: 'gemini',
+            status: 'running',
+            process: geminiState.process,
+            details: 'Windows process spawned (PID 35000)',
+            launched_at_ms: 2000,
+          };
+        }
+        if (cmd === 'discover_all_providers') {
+          return {
+            is_snap_available: false,
+            scanned_at_ms: 3000,
+            total_packages_scanned: 1,
+            platform: 'windows',
+            results: [
+              {
+                provider_id: 'gemini',
+                status: 'confirmed',
+                match_confidence: 'confirmed',
+                source: 'windows_app',
+                matched_package: 'GeminiAppLauncher.exe',
+                version: '1.0.0',
+                executable_path: 'C:\\Program Files\\Google\\Gemini\\GeminiAppLauncher.exe',
+                details: 'Discovered native Windows application',
+              },
+            ],
+            diagnostics: 'Discovery passed',
+          };
+        }
+        if (cmd === 'get_provider_state') {
+          return geminiState;
+        }
+        throw new Error('Unexpected command: ' + cmd);
+      });
+
+      const launchResult = await gatewayService.launchProvider('gemini');
+      expect(launchResult.status).toBe('running');
+      expect(launchResult.process?.process_name).toBe('GeminiAppLauncher.exe');
+
+      const discovery = await gatewayService.discoverAllProviders();
+      expect(discovery.results[0].matched_package).toBe('GeminiAppLauncher.exe');
+
+      const finalState = await gatewayService.getProviderState('gemini');
+      expect(finalState.lifecycle_state).toBe('running');
+      expect(finalState.is_active).toBe(true);
+      expect(finalState.process?.pid).toBe(35000);
+    });
+
+    describe('Phase 3 Lifecycle Remediation (Bugs D, E, F)', () => {
+      it('Bug D: should preserve ChatGPT running state across repeated focus queries and transient observation misses', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const chatgptRunningState = {
+          provider_id: 'chatgpt' as ProviderId,
+          lifecycle_state: 'running' as const,
+          is_active: true,
+          process: {
+            pid: 14200,
+            process_name: 'ChatGPT.exe',
+            ownership: 'started_by_ai_hub',
+          },
+          last_state_change_ms: Date.now() - 30000,
+        };
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'get_provider_state') {
+            return chatgptRunningState;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        // Simulate repeated queries during Alt+Tab window focus switches
+        for (let i = 0; i < 5; i++) {
+          const state = await gatewayService.getProviderState('chatgpt');
+          expect(state.lifecycle_state).toBe('running');
+          expect(state.process?.pid).toBe(14200);
+          expect(state.is_active).toBe(true);
+        }
+      });
+
+      it('Bug E: should maintain Claude running state with persistent worker identity', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const claudeState = {
+          provider_id: 'claude' as ProviderId,
+          lifecycle_state: 'running' as const,
+          is_active: true,
+          process: {
+            pid: 28400,
+            process_name: 'Claude.exe',
+            ownership: 'started_by_ai_hub',
+          },
+          last_state_change_ms: Date.now() - 15000,
+        };
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'get_provider_state') {
+            return claudeState;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        const state = await gatewayService.getProviderState('claude');
+        expect(state.lifecycle_state).toBe('running');
+        expect(state.process?.pid).toBe(28400);
+        expect(state.process?.process_name).toBe('Claude.exe');
+      });
+
+      it('Bug F: should cleanly report Installed and clear process when Kimi stop succeeds', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const stoppedKimiState = {
+          provider_id: 'kimi' as ProviderId,
+          lifecycle_state: 'installed' as const,
+          is_active: false,
+          process: null,
+          last_state_change_ms: Date.now(),
+        };
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd, args) => {
+          if (cmd === 'stop_provider') {
+            const { providerId } = (args as { providerId: ProviderId }) || {};
+            expect(providerId).toBe('kimi');
+            return stoppedKimiState;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        const result = await gatewayService.stopProvider('kimi');
+        expect(result.lifecycle_state).toBe('installed');
+        expect(result.process).toBeNull();
+        expect(result.is_active).toBe(false);
+      });
+
+      it('Bug F: should reject stop and preserve running UI truth when Kimi termination fails or times out', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const kimiTimeoutState = {
+          provider_id: 'kimi' as ProviderId,
+          lifecycle_state: 'error' as const,
+          is_active: false,
+          process: {
+            pid: 32000,
+            process_name: 'Kimi.exe',
+            ownership: 'started_by_ai_hub',
+          },
+          error_message: 'Process PID 32000 did not terminate gracefully within 10s',
+          last_state_change_ms: Date.now(),
+        };
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'stop_provider') {
+            throw new Error('Process PID 32000 did not terminate gracefully within 10s');
+          }
+          if (cmd === 'get_provider_state') {
+            return kimiTimeoutState;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        // 1. Stop request throws error on shutdown timeout
+        await expect(gatewayService.stopProvider('kimi')).rejects.toThrow(
+          'Process PID 32000 did not terminate gracefully within 10s'
+        );
+
+        // 2. Queried backend state preserves the running process identity with error status
+        const state = await gatewayService.getProviderState('kimi');
+        expect(state.lifecycle_state).toBe('error');
+        expect(state.process?.pid).toBe(32000);
+        expect(state.error_message).toContain('did not terminate gracefully');
+
+        // 3. Verify UI truthfulness logic (as implemented in GatewayDashboard.tsx):
+        // When state is 'error' but process is not null, the app is still considered active/running.
+        // The Stop button remains available and the UI never falsely displays "Stopped" (Launch Kimi).
+        const isStillRunning =
+          state.lifecycle_state === 'running' ||
+          (state.lifecycle_state === 'error' && state.process != null);
+        expect(isStillRunning).toBe(true);
+      });
+
+      it('should reconcile multiple provider states and reflect authoritative backend truth', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const mockStates = [
+          {
+            provider_id: 'chatgpt' as ProviderId,
+            lifecycle_state: 'running' as const,
+            is_active: true,
+            process: { pid: 14200, process_name: 'ChatGPT.exe', ownership: 'started_by_ai_hub' },
+            last_state_change_ms: 1000,
+          },
+          {
+            provider_id: 'claude' as ProviderId,
+            lifecycle_state: 'running' as const,
+            is_active: false,
+            process: { pid: 28400, process_name: 'Claude.exe', ownership: 'started_by_ai_hub' },
+            last_state_change_ms: 2000,
+          },
+          {
+            provider_id: 'kimi' as ProviderId,
+            lifecycle_state: 'installed' as const,
+            is_active: false,
+            process: null,
+            last_state_change_ms: 3000,
+          },
+        ];
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'reconcile_provider_states') {
+            return mockStates;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        const reconciled = await gatewayService.reconcileProviderStates();
+        expect(reconciled.length).toBe(3);
+        expect(reconciled.find((s) => s.provider_id === 'chatgpt')?.lifecycle_state).toBe('running');
+        expect(reconciled.find((s) => s.provider_id === 'claude')?.lifecycle_state).toBe('running');
+        expect(reconciled.find((s) => s.provider_id === 'kimi')?.lifecycle_state).toBe('installed');
+      });
+
+      it('should handle concurrent stop request rejection gracefully', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'stop_provider') {
+            throw new Error('Stop operation already in progress for kimi');
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        await expect(gatewayService.stopProvider('kimi')).rejects.toThrow(
+          'Stop operation already in progress for kimi'
+        );
+      });
+
+      it('should recover from error state with process to installed when process exits', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        const recoveredKimiState = {
+          provider_id: 'kimi' as ProviderId,
+          lifecycle_state: 'installed' as const,
+          is_active: false,
+          process: null,
+          error_message: null,
+          last_state_change_ms: Date.now(),
+        };
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'get_provider_state') {
+            return recoveredKimiState;
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        const state = await gatewayService.getProviderState('kimi');
+        expect(state.lifecycle_state).toBe('installed');
+        expect(state.process).toBeNull();
+        expect(state.error_message).toBeNull();
+
+        const isRunning =
+          state.lifecycle_state === 'running' ||
+          (state.lifecycle_state === 'error' && state.process != null);
+        expect(isRunning).toBe(false);
+      });
+
+      it('should prevent stopped display when provider is in error with retained live process', () => {
+        const errorAppStateWithLiveProcess = {
+          provider_id: 'chatgpt' as ProviderId,
+          lifecycle_state: 'error' as const,
+          process: {
+            pid: 19100,
+            process_name: 'ChatGPT.exe',
+            ownership: 'started_by_ai_hub' as const,
+          },
+          is_active: false,
+          error_message: 'Graceful stop timed out after 5s',
+          last_state_change_ms: Date.now(),
+        };
+
+        const isRunning =
+          errorAppStateWithLiveProcess.lifecycle_state === 'running' ||
+          (errorAppStateWithLiveProcess.lifecycle_state === 'error' &&
+            errorAppStateWithLiveProcess.process != null);
+
+        expect(isRunning).toBe(true);
+        expect(errorAppStateWithLiveProcess.process.pid).toBe(19100);
+      });
+
+      it('should abort provider switch when previous provider remains active under enforced mode', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'switch_provider') {
+            throw new Error(`Switch aborted: previous provider chatgpt failed to stop: Process PID 19100 remains running after termination request`);
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        await expect(gatewayService.switchProvider('kimi')).rejects.toThrow(
+          'Switch aborted: previous provider chatgpt failed to stop'
+        );
+      });
+
+      it('should treat starting and stopping states with processes as active running providers', () => {
+        const startingState = {
+          provider_id: 'chatgpt' as ProviderId,
+          lifecycle_state: 'starting' as const,
+          process: { pid: 19100, process_name: 'ChatGPT.exe', ownership: 'started_by_ai_hub' as const },
+          is_active: true,
+          last_state_change_ms: Date.now(),
+        };
+
+        const stoppingState = {
+          provider_id: 'kimi' as ProviderId,
+          lifecycle_state: 'stopping' as const,
+          process: { pid: 28956, process_name: 'Kimi.exe', ownership: 'started_by_ai_hub' as const },
+          is_active: false,
+          last_state_change_ms: Date.now(),
+        };
+
+        const isStartingRunning =
+          startingState.lifecycle_state === 'running' ||
+          startingState.lifecycle_state === 'starting' ||
+          startingState.lifecycle_state === 'stopping' ||
+          (startingState.lifecycle_state === 'error' && startingState.process != null);
+
+        const isStoppingRunning =
+          stoppingState.lifecycle_state === 'running' ||
+          stoppingState.lifecycle_state === 'starting' ||
+          stoppingState.lifecycle_state === 'stopping' ||
+          (stoppingState.lifecycle_state === 'error' && stoppingState.process != null);
+
+        expect(isStartingRunning).toBe(true);
+        expect(isStoppingRunning).toBe(true);
+      });
+
+      it('should abort provider launch when previous provider is currently stopping', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'launch_provider') {
+            throw new Error('Switch aborted: previous provider chatgpt failed to stop: Stop operation already in progress for chatgpt');
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        await expect(gatewayService.launchProvider('kimi')).rejects.toThrow(
+          'Stop operation already in progress for chatgpt'
+        );
+      });
+
+      it('should abort provider launch when previous provider is starting without process yet', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockImplementation(async (cmd) => {
+          if (cmd === 'launch_provider') {
+            throw new Error('Switch aborted: previous provider chatgpt failed to stop: Cannot stop provider chatgpt: launch operation is still in progress');
+          }
+          throw new Error('Unexpected command: ' + cmd);
+        });
+
+        await expect(gatewayService.launchProvider('kimi')).rejects.toThrow(
+          'launch operation is still in progress'
+        );
+      });
+    });
+
+    describe('Phase 3.4 Verified Application Shutdown & Management Authorization', () => {
+      it('should invoke force_stop_provider via gatewayService', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockResolvedValueOnce({
+          provider_id: 'chatgpt',
+          lifecycle_state: 'installed',
+          process: null,
+          is_active: false,
+          last_state_change_ms: Date.now(),
+          shutdown_diagnostics: {
+            main_pid: 19100,
+            remaining_process_count: 0,
+            remaining_pids: [],
+            shutdown_stage: 'completed',
+            graceful_result: 'timed_out',
+            force_result: 'succeeded',
+            failure_reason: null,
+          },
+        });
+
+        const res = await gatewayService.forceStopProvider('chatgpt');
+        expect(tauriCore.invoke).toHaveBeenCalledWith('force_stop_provider', { providerId: 'chatgpt' });
+        expect(res.lifecycle_state).toBe('installed');
+        expect(res.shutdown_diagnostics?.force_result).toBe('succeeded');
+        expect(res.shutdown_diagnostics?.remaining_process_count).toBe(0);
+      });
+
+      it('should invoke authorize_managed_provider via gatewayService', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockResolvedValueOnce({
+          provider_id: 'chatgpt',
+          lifecycle_state: 'running',
+          process: {
+            pid: 19100,
+            process_name: 'ChatGPT.exe',
+            start_time_ticks: 1000,
+            ownership: 'pre_existing_user_managed',
+          },
+          is_active: false,
+          last_state_change_ms: Date.now(),
+        });
+
+        const res = await gatewayService.authorizeManagedProvider('chatgpt');
+        expect(tauriCore.invoke).toHaveBeenCalledWith('authorize_managed_provider', { providerId: 'chatgpt' });
+        expect(res.process?.ownership).toBe('pre_existing_user_managed');
+      });
+
+      it('should invoke revoke_managed_provider via gatewayService', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockResolvedValueOnce({
+          provider_id: 'chatgpt',
+          lifecycle_state: 'running',
+          process: {
+            pid: 19100,
+            process_name: 'ChatGPT.exe',
+            start_time_ticks: 1000,
+            ownership: 'discovered_unmanaged',
+          },
+          is_active: false,
+          last_state_change_ms: Date.now(),
+        });
+
+        const res = await gatewayService.revokeManagedProvider('chatgpt');
+        expect(tauriCore.invoke).toHaveBeenCalledWith('revoke_managed_provider', { providerId: 'chatgpt' });
+        expect(res.process?.ownership).toBe('discovered_unmanaged');
+      });
+
+      it('should validate ShutdownDiagnostics with window_closed and main_alive fields', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke).mockResolvedValueOnce({
+          provider_id: 'chatgpt',
+          lifecycle_state: 'running',
+          process: {
+            pid: 19100,
+            process_name: 'ChatGPT.exe',
+            start_time_ticks: 1000,
+            ownership: 'started_by_ai_hub',
+          },
+          is_active: true,
+          last_state_change_ms: Date.now(),
+          shutdown_diagnostics: {
+            main_pid: 19100,
+            remaining_process_count: 5,
+            remaining_pids: [19100, 19101, 19102, 19103, 19104],
+            shutdown_stage: 'window_closed',
+            graceful_result: 'gui_closed',
+            force_result: null,
+            failure_reason: null,
+            main_alive: true,
+            force_authorized: true,
+            window_closed: true,
+          },
+        });
+
+        const state = await gatewayService.getProviderState('chatgpt');
+        expect(state.shutdown_diagnostics?.window_closed).toBe(true);
+        expect(state.shutdown_diagnostics?.main_alive).toBe(true);
+        expect(state.shutdown_diagnostics?.force_authorized).toBe(true);
+        expect(state.shutdown_diagnostics?.remaining_process_count).toBe(5);
+      });
+    });
   });
 });

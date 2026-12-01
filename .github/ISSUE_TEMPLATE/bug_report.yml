@@ -1,0 +1,74 @@
+name: Bug Report
+description: Report an issue, unexpected crash, or lifecycle defect in AI-Hub
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Please provide as much technical detail as possible so we can reproduce and diagnose the behavior quickly.
+  - type: input
+    id: version
+    attributes:
+      label: AI-Hub Version
+      description: What version or git commit of AI-Hub are you running?
+      placeholder: "v0.1.0 (commit abc1234)"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      description: Select your host operating system
+      options:
+        - Windows 11 (x86_64)
+        - Windows 10 (x86_64)
+        - Windows (ARM64)
+        - Linux (Debian / Ubuntu / Parrot / Fedora)
+        - Linux (Other)
+    validations:
+      required: true
+  - type: checkboxes
+    id: affected_providers
+    attributes:
+      label: Affected AI Providers
+      description: Check all desktop providers involved in this issue
+      options:
+        - label: ChatGPT
+        - label: Claude
+        - label: Gemini
+        - label: Grok
+        - label: Perplexity
+        - label: Kimi
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description
+      description: A clear and concise description of the bug or unexpected lifecycle behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to reproduce the issue.
+      placeholder: |
+        1. Launch AI-Hub
+        2. Click 'Launch' on Kimi
+        3. Switch to ChatGPT while Resource Saver mode is Enforced
+        4. Observe behavior...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Terminal Logs & Shutdown Diagnostics
+      description: Paste relevant terminal logs, console errors, or shutdown diagnostic output here.
+      render: shell

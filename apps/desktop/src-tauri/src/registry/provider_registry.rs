@@ -47,6 +47,23 @@ impl ProviderRegistry {
                 "chatgpt-desktop".to_string(),
                 "chatgpt".to_string(),
             ],
+            candidate_windows_executables: vec![
+                "ChatGPT.exe".to_string(),
+                "chatgpt.exe".to_string(),
+                "ChatGPT Classic.exe".to_string(),
+                "chatgpt-classic.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "ChatGPT.exe".to_string(),
+                "chatgpt.exe".to_string(),
+                "ChatGPT Classic.exe".to_string(),
+                "chatgpt-classic.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec![
+                "ChatGPT".to_string(),
+                "OpenAI ChatGPT".to_string(),
+                "ChatGPT Classic".to_string(),
+            ],
         });
 
         // 2. Gemini
@@ -71,6 +88,23 @@ impl ProviderRegistry {
                 "gemini-desktop".to_string(),
                 "gemini".to_string(),
             ],
+            candidate_windows_executables: vec![
+                "gemini-desktop.exe".to_string(),
+                "gemini.exe".to_string(),
+                "Gemini.exe".to_string(),
+                "GeminiAppLauncher.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "gemini-desktop.exe".to_string(),
+                "gemini.exe".to_string(),
+                "Gemini.exe".to_string(),
+                "GeminiAppLauncher.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec![
+                "gemini-desktop".to_string(),
+                "Gemini".to_string(),
+                "Google Gemini".to_string(),
+            ],
         });
 
         // 3. Claude
@@ -91,6 +125,21 @@ impl ProviderRegistry {
                 "claude.desktop".to_string(),
             ],
             candidate_executables: vec!["claude-desktop".to_string(), "claude".to_string()],
+            candidate_windows_executables: vec![
+                "Claude.exe".to_string(),
+                "claude.exe".to_string(),
+                "claude-desktop-msstore.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "Claude.exe".to_string(),
+                "claude.exe".to_string(),
+                "claude-desktop-msstore.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec![
+                "Claude".to_string(),
+                "Anthropic Claude".to_string(),
+                "AnthropicPBC.Claude".to_string(),
+            ],
         });
 
         // 4. Grok
@@ -111,6 +160,17 @@ impl ProviderRegistry {
                 "grok.desktop".to_string(),
             ],
             candidate_executables: vec!["grok-desktop".to_string(), "grok".to_string()],
+            candidate_windows_executables: vec![
+                "grok-desktop.exe".to_string(),
+                "grok.exe".to_string(),
+                "Grok.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "grok-desktop.exe".to_string(),
+                "grok.exe".to_string(),
+                "Grok.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec!["grok-desktop".to_string(), "Grok".to_string()],
         });
 
         // 5. Perplexity
@@ -131,6 +191,21 @@ impl ProviderRegistry {
                 "perplexity.desktop".to_string(),
             ],
             candidate_executables: vec!["perplexity-desktop".to_string(), "perplexity".to_string()],
+            candidate_windows_executables: vec![
+                "Perplexity.exe".to_string(),
+                "perplexity.exe".to_string(),
+                "comet.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "Perplexity.exe".to_string(),
+                "perplexity.exe".to_string(),
+                "comet.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec![
+                "Perplexity".to_string(),
+                "Perplexity AI".to_string(),
+                "Comet".to_string(),
+            ],
         });
 
         // 6. Kimi
@@ -151,6 +226,22 @@ impl ProviderRegistry {
                 "kimi.desktop".to_string(),
             ],
             candidate_executables: vec!["kimi-desktop".to_string(), "kimi".to_string()],
+            candidate_windows_executables: vec![
+                "kimi-desktop.exe".to_string(),
+                "kimi.exe".to_string(),
+                "Kimi.exe".to_string(),
+            ],
+            main_windows_executables: vec![
+                "kimi-desktop.exe".to_string(),
+                "kimi.exe".to_string(),
+                "Kimi.exe".to_string(),
+            ],
+            candidate_windows_registry_keys: vec![
+                "kimi-desktop".to_string(),
+                "Kimi".to_string(),
+                "Kimi Assistant".to_string(),
+                "Moonshot AI".to_string(),
+            ],
         });
     }
 

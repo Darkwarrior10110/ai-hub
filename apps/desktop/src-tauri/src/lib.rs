@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod domain;
+pub mod installer;
 pub mod manager;
 pub mod registry;
 pub mod runtime;
@@ -38,6 +39,9 @@ pub fn run() {
             commands::discover_all_providers,
             commands::launch_provider,
             commands::stop_provider,
+            commands::force_stop_provider,
+            commands::authorize_managed_provider,
+            commands::revoke_managed_provider,
             commands::switch_provider,
             commands::get_system_resources,
             commands::reconcile_provider_states,

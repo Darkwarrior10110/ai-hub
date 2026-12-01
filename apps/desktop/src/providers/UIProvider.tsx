@@ -28,6 +28,7 @@ interface UIState {
   isLaunching: boolean;
   launchingProviderId: ProviderId | null;
   isStopping: Record<ProviderId, boolean>;
+  shutdownProgress: Record<ProviderId, string>;
   isSwitching: boolean;
   switchingTargetId: ProviderId | null;
   switchError: string | null;
@@ -36,6 +37,9 @@ interface UIState {
   scanApplications: () => Promise<void>;
   launchProvider: (id: ProviderId) => Promise<LaunchResult>;
   stopProvider: (id: ProviderId) => Promise<void>;
+  forceStopProvider: (id: ProviderId) => Promise<void>;
+  authorizeManagedProvider: (id: ProviderId) => Promise<void>;
+  revokeManagedProvider: (id: ProviderId) => Promise<void>;
   switchProvider: (id: ProviderId) => Promise<ManagedApplication>;
   refreshProviderStates: () => Promise<void>;
   refreshSystemResources: () => Promise<void>;
@@ -82,6 +86,14 @@ export function UIProvider({ children }: { children: ReactNode }) {
     grok: false,
     perplexity: false,
     kimi: false,
+  });
+  const [shutdownProgress, setShutdownProgress] = useState<Record<ProviderId, string>>({
+    chatgpt: '',
+    gemini: '',
+    claude: '',
+    grok: '',
+    perplexity: '',
+    kimi: '',
   });
   const [isSwitching, setIsSwitching] = useState(false);
   const [switchingTargetId, setSwitchingTargetId] = useState<ProviderId | null>(null);
@@ -269,6 +281,20 @@ export function UIProvider({ children }: { children: ReactNode }) {
       setLastLaunchResult(result);
       lastStateMutationTimestampRef.current = Date.now();
       stateVersionRef.current += 1;
+      if (result.process && (result.status === 'running' || result.status === 'already_running')) {
+        setManagedApps((prev) => ({
+          ...prev,
+          [id]: {
+            ...prev[id],
+            provider_id: id,
+            lifecycle_state: 'running',
+            process: result.process,
+            is_active: true,
+            last_state_change_ms: result.launched_at_ms,
+            error_message: null,
+          },
+        }));
+      }
       await refreshProviderStates();
       await refreshSystemResources();
       return result;
@@ -286,18 +312,76 @@ export function UIProvider({ children }: { children: ReactNode }) {
 
   const stopProvider = useCallback(async (id: ProviderId) => {
     setIsStopping((prev) => ({ ...prev, [id]: true }));
+    setShutdownProgress((prev) => ({ ...prev, [id]: 'Requesting graceful shutdown…' }));
     lastStateMutationTimestampRef.current = Date.now();
     stateVersionRef.current += 1;
+
+    const timer1 = setTimeout(() => {
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Waiting for application exit…' }));
+    }, 400);
+
+    const timer2 = setTimeout(() => {
+      if (runtimeSettings.allow_force_termination) {
+        setShutdownProgress((prev) => ({
+          ...prev,
+          [id]: 'Graceful shutdown timed out. Requesting controlled force termination…',
+        }));
+      } else {
+        setShutdownProgress((prev) => ({
+          ...prev,
+          [id]: 'Verifying remaining processes…',
+        }));
+      }
+    }, 2500);
+
     try {
       const updated = await gatewayService.stopProvider(id);
+      clearTimeout(timer1);
+      clearTimeout(timer2);
       lastStateMutationTimestampRef.current = Date.now();
       stateVersionRef.current += 1;
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Application stopped.' }));
       setManagedApps((prev) => ({ ...prev, [id]: updated }));
       await refreshProviderStates();
       await refreshSystemResources();
     } catch (err) {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
       lastStateMutationTimestampRef.current = Date.now();
       stateVersionRef.current += 1;
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Shutdown incomplete.' }));
+      await refreshProviderStates();
+      await refreshSystemResources();
+      throw err;
+    } finally {
+      setIsStopping((prev) => ({ ...prev, [id]: false }));
+    }
+  }, [refreshProviderStates, refreshSystemResources, runtimeSettings.allow_force_termination]);
+
+  const forceStopProvider = useCallback(async (id: ProviderId) => {
+    setIsStopping((prev) => ({ ...prev, [id]: true }));
+    setShutdownProgress((prev) => ({ ...prev, [id]: 'Requesting controlled force termination…' }));
+    lastStateMutationTimestampRef.current = Date.now();
+    stateVersionRef.current += 1;
+
+    const timer1 = setTimeout(() => {
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Verifying remaining processes…' }));
+    }, 300);
+
+    try {
+      const updated = await gatewayService.forceStopProvider(id);
+      clearTimeout(timer1);
+      lastStateMutationTimestampRef.current = Date.now();
+      stateVersionRef.current += 1;
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Application stopped.' }));
+      setManagedApps((prev) => ({ ...prev, [id]: updated }));
+      await refreshProviderStates();
+      await refreshSystemResources();
+    } catch (err) {
+      clearTimeout(timer1);
+      lastStateMutationTimestampRef.current = Date.now();
+      stateVersionRef.current += 1;
+      setShutdownProgress((prev) => ({ ...prev, [id]: 'Shutdown incomplete.' }));
       await refreshProviderStates();
       await refreshSystemResources();
       throw err;
@@ -305,6 +389,32 @@ export function UIProvider({ children }: { children: ReactNode }) {
       setIsStopping((prev) => ({ ...prev, [id]: false }));
     }
   }, [refreshProviderStates, refreshSystemResources]);
+
+  const authorizeManagedProvider = useCallback(async (id: ProviderId) => {
+    lastStateMutationTimestampRef.current = Date.now();
+    stateVersionRef.current += 1;
+    try {
+      const updated = await gatewayService.authorizeManagedProvider(id);
+      setManagedApps((prev) => ({ ...prev, [id]: updated }));
+      await refreshProviderStates();
+    } catch (err) {
+      await refreshProviderStates();
+      throw err;
+    }
+  }, [refreshProviderStates]);
+
+  const revokeManagedProvider = useCallback(async (id: ProviderId) => {
+    lastStateMutationTimestampRef.current = Date.now();
+    stateVersionRef.current += 1;
+    try {
+      const updated = await gatewayService.revokeManagedProvider(id);
+      setManagedApps((prev) => ({ ...prev, [id]: updated }));
+      await refreshProviderStates();
+    } catch (err) {
+      await refreshProviderStates();
+      throw err;
+    }
+  }, [refreshProviderStates]);
 
   const switchProvider = useCallback(async (id: ProviderId): Promise<ManagedApplication> => {
     setIsSwitching(true);
@@ -317,6 +427,28 @@ export function UIProvider({ children }: { children: ReactNode }) {
       setSelectedProviderState(id);
       lastStateMutationTimestampRef.current = Date.now();
       stateVersionRef.current += 1;
+      setManagedApps((prev) => {
+        const next = { ...prev };
+        for (const [key, val] of Object.entries(next)) {
+          if (
+            key !== id &&
+            (val.lifecycle_state === 'running' ||
+              val.lifecycle_state === 'starting' ||
+              val.lifecycle_state === 'stopping' ||
+              val.is_active ||
+              (val.lifecycle_state === 'error' && val.process != null))
+          ) {
+            next[key as ProviderId] = {
+              ...val,
+              is_active: false,
+              lifecycle_state: 'installed',
+              process: null,
+            };
+          }
+        }
+        next[id] = updated;
+        return next;
+      });
 
       // Reconcile all affected providers: target is now Running, previous running apps are Stopped
       await refreshProviderStates();
@@ -393,6 +525,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
         isLaunching,
         launchingProviderId,
         isStopping,
+        shutdownProgress,
         isSwitching,
         switchingTargetId,
         switchError,
@@ -401,6 +534,9 @@ export function UIProvider({ children }: { children: ReactNode }) {
         scanApplications,
         launchProvider,
         stopProvider,
+        forceStopProvider,
+        authorizeManagedProvider,
+        revokeManagedProvider,
         switchProvider,
         refreshProviderStates,
         refreshSystemResources,

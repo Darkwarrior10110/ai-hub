@@ -109,6 +109,43 @@ pub fn stop_provider(
 }
 
 #[tauri::command]
+pub fn force_stop_provider(
+    provider_id: String,
+    manager: State<Arc<AppLifecycleManager>>,
+) -> Result<ManagedApplication, String> {
+    let id: ProviderId = provider_id
+        .parse()
+        .map_err(|e: RuntimeError| e.to_string())?;
+    manager.force_stop_provider(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn authorize_managed_provider(
+    provider_id: String,
+    manager: State<Arc<AppLifecycleManager>>,
+) -> Result<ManagedApplication, String> {
+    let id: ProviderId = provider_id
+        .parse()
+        .map_err(|e: RuntimeError| e.to_string())?;
+    manager
+        .authorize_pre_existing(id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn revoke_managed_provider(
+    provider_id: String,
+    manager: State<Arc<AppLifecycleManager>>,
+) -> Result<ManagedApplication, String> {
+    let id: ProviderId = provider_id
+        .parse()
+        .map_err(|e: RuntimeError| e.to_string())?;
+    manager
+        .revoke_pre_existing_authorization(id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn switch_provider(
     provider_id: String,
     manager: State<Arc<AppLifecycleManager>>,

@@ -15,6 +15,8 @@ export type ApplicationLifecycleState =
 
 export type ProcessOwnership =
   | 'started_by_ai_hub'
+  | 'pre_existing_user_managed'
+  | 'discovered_unmanaged'
   | 'already_running_externally'
   | 'discovered_running'
   | 'ownership_unknown';
@@ -26,6 +28,19 @@ export interface ProcessIdentity {
   start_time_ticks?: number;
   executable_path?: string;
   ownership: ProcessOwnership;
+}
+
+export interface ShutdownDiagnostics {
+  main_pid?: number | null;
+  remaining_process_count: number;
+  remaining_pids: number[];
+  shutdown_stage: string;
+  graceful_result: string;
+  force_result?: string | null;
+  failure_reason?: string | null;
+  main_alive?: boolean;
+  force_authorized?: boolean;
+  window_closed?: boolean;
 }
 
 export interface SystemMemory {
@@ -48,6 +63,7 @@ export interface ResourceSnapshot {
   tracked_processes_count: number;
   is_available: boolean;
   diagnostics?: string | null;
+  platform?: string | null;
   timestamp_ms: number;
 }
 
@@ -58,6 +74,7 @@ export interface ManagedApplication {
   is_active: boolean;
   last_state_change_ms: number;
   error_message?: string | null;
+  shutdown_diagnostics?: ShutdownDiagnostics | null;
 }
 
 export interface ProviderDefinition {
@@ -70,6 +87,9 @@ export interface ProviderDefinition {
   candidate_snap_names: string[];
   candidate_desktop_ids: string[];
   candidate_executables: string[];
+  candidate_windows_executables?: string[];
+  main_windows_executables?: string[];
+  candidate_windows_registry_keys?: string[];
 }
 
 export interface RuntimeSettings {
@@ -101,7 +121,7 @@ export type DiscoveryStatus =
   | 'unavailable'
   | 'failed';
 
-export type ApplicationSource = 'snap' | 'desktop_entry' | 'binary' | 'windows_registry';
+export type ApplicationSource = 'snap' | 'desktop_entry' | 'binary' | 'windows_registry' | 'windows_app' | 'executable' | 'app_image';
 
 export interface ProviderDiscoveryResult {
   provider_id: ProviderId;
@@ -120,6 +140,7 @@ export interface DiscoverySnapshot {
   total_packages_scanned: number;
   results: ProviderDiscoveryResult[];
   diagnostics?: string | null;
+  platform?: string | null;
 }
 
 export type LaunchStatus =
@@ -236,6 +257,27 @@ export const gatewayService = {
       throw new Error('Stopping external desktop applications requires the native Tauri runtime');
     }
     return invoke<ManagedApplication>('stop_provider', { providerId });
+  },
+
+  async forceStopProvider(providerId: ProviderId): Promise<ManagedApplication> {
+    if (!isTauriAvailable()) {
+      throw new Error('Force stopping external desktop applications requires the native Tauri runtime');
+    }
+    return invoke<ManagedApplication>('force_stop_provider', { providerId });
+  },
+
+  async authorizeManagedProvider(providerId: ProviderId): Promise<ManagedApplication> {
+    if (!isTauriAvailable()) {
+      throw new Error('Authorizing managed applications requires the native Tauri runtime');
+    }
+    return invoke<ManagedApplication>('authorize_managed_provider', { providerId });
+  },
+
+  async revokeManagedProvider(providerId: ProviderId): Promise<ManagedApplication> {
+    if (!isTauriAvailable()) {
+      throw new Error('Revoking application management authorization requires the native Tauri runtime');
+    }
+    return invoke<ManagedApplication>('revoke_managed_provider', { providerId });
   },
 
   async switchProvider(providerId: ProviderId): Promise<ManagedApplication> {

@@ -20,9 +20,32 @@ pub enum ApplicationLifecycleState {
 pub enum ProcessOwnership {
     #[serde(rename = "started_by_ai_hub")]
     StartedByAIHub,
+    PreExistingUserManaged,
+    DiscoveredUnmanaged,
     AlreadyRunningExternally,
     DiscoveredRunning,
+    #[serde(alias = "unknown")]
     OwnershipUnknown,
+}
+
+impl ProcessOwnership {
+    pub fn is_managed(&self) -> bool {
+        matches!(self, Self::StartedByAIHub | Self::PreExistingUserManaged)
+    }
+
+    pub fn can_terminate(&self) -> bool {
+        matches!(self, Self::StartedByAIHub | Self::PreExistingUserManaged)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProcessInventoryItem {
+    pub pid: u32,
+    pub creation_ticks: Option<u64>,
+    pub canonical_path: Option<String>,
+    pub provider_id: ProviderId,
+    pub ownership: ProcessOwnership,
+    pub relationship: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,6 +89,23 @@ impl ProcessIdentity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShutdownDiagnostics {
+    pub main_pid: Option<u32>,
+    pub remaining_process_count: usize,
+    pub remaining_pids: Vec<u32>,
+    pub shutdown_stage: String,
+    pub graceful_result: String,
+    pub force_result: Option<String>,
+    pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub main_alive: bool,
+    #[serde(default)]
+    pub force_authorized: bool,
+    #[serde(default)]
+    pub window_closed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManagedApplication {
     pub provider_id: ProviderId,
     pub lifecycle_state: ApplicationLifecycleState,
@@ -73,6 +113,8 @@ pub struct ManagedApplication {
     pub is_active: bool,
     pub last_state_change_ms: u64,
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown_diagnostics: Option<ShutdownDiagnostics>,
 }
 
 impl ManagedApplication {
@@ -84,6 +126,7 @@ impl ManagedApplication {
             is_active: false,
             last_state_change_ms: 0,
             error_message: None,
+            shutdown_diagnostics: None,
         }
     }
 }

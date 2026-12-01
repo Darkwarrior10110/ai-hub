@@ -58,6 +58,8 @@ pub struct DiscoverySnapshot {
     pub total_packages_scanned: usize,
     pub results: Vec<ProviderDiscoveryResult>,
     pub diagnostics: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

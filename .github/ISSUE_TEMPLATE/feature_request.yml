@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose an architectural improvement, new provider discovery, or feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We welcome practical feature proposals that align with AI-Hub's mission: **native desktop application lifecycle control, system resource efficiency, and local-first execution without collecting credentials or API keys.**
+  - type: textarea
+    id: problem
+    attributes:
+      label: Is your feature request related to a specific problem?
+      description: A clear and concise description of the operational limitation or pain point.
+      placeholder: "I'm always frustrated when..."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the solution, architectural design, or user workflow you'd like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative solutions or workarounds you've evaluated.
+  - type: checkboxes
+    id: safeguards
+    attributes:
+      label: Architectural Safeguard Confirmation
+      description: Verify that your proposal aligns with AI-Hub's core safety principles
+      options:
+        - label: This feature does not require collecting user API keys or login credentials.
+          required: true
+        - label: This feature avoids blanket or indiscriminate process termination (`killall`/`pkill`).
+          required: true
+        - label: This feature operates strictly within native desktop process boundaries.
+          required: true

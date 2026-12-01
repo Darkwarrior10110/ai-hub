@@ -82,4 +82,20 @@ pub struct ProviderDefinition {
     pub candidate_snap_names: Vec<String>,
     pub candidate_desktop_ids: Vec<String>,
     pub candidate_executables: Vec<String>,
+    #[serde(default)]
+    pub candidate_windows_executables: Vec<String>,
+    #[serde(default)]
+    pub main_windows_executables: Vec<String>,
+    #[serde(default)]
+    pub candidate_windows_registry_keys: Vec<String>,
+}
+
+impl ProviderDefinition {
+    pub fn main_windows_executables(&self) -> Vec<String> {
+        if !self.main_windows_executables.is_empty() {
+            self.main_windows_executables.clone()
+        } else {
+            self.candidate_windows_executables.clone()
+        }
+    }
 }

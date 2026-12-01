@@ -31,5 +31,7 @@ pub struct ResourceSnapshot {
     pub process_metrics: Vec<ProcessMetric>,
     pub is_available: bool,
     pub diagnostics: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub timestamp_ms: u64,
 }
