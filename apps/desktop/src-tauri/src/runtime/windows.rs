@@ -68,9 +68,8 @@ pub trait WindowsProcessLauncher: Send + Sync + std::fmt::Debug {
     fn is_helper_process(&self, pid: u32) -> bool {
         if let Ok(path) = self.get_process_image_path(pid) {
             let clean = path.strip_prefix(r"\\?\").unwrap_or(&path);
-            let file_name = Path::new(clean)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_lowercase())
+            let file_name = WindowsRuntime::windows_file_name(clean)
+                .map(|s| s.to_lowercase())
                 .unwrap_or_default();
             if file_name.contains("crashpad")
                 || file_name.contains("helper")
@@ -512,7 +511,6 @@ impl OsWindowsLauncher {
 
     /// Scan Start Menu directories for shortcuts (.lnk) pointing to candidate executables
     fn scan_start_menu_shortcuts(providers: &[ProviderDefinition]) -> Vec<ProviderDiscoveryResult> {
-        let mut results = Vec::new();
         let mut start_menu_dirs = Vec::new();
 
         if let Ok(app_data) = std::env::var("APPDATA") {
@@ -537,9 +535,20 @@ impl OsWindowsLauncher {
             }
         }
 
+        Self::scan_start_menu_directories(&start_menu_dirs, providers)
+    }
+
+    /// Scan provided Start Menu directories for shortcuts (.lnk) pointing to candidate executables
+    pub fn scan_start_menu_directories(
+        start_menu_dirs: &[PathBuf],
+        providers: &[ProviderDefinition],
+    ) -> Vec<ProviderDiscoveryResult> {
+        let mut results = Vec::new();
         let mut all_lnk_files = Vec::new();
-        for sm_dir in &start_menu_dirs {
-            Self::collect_lnk_files(sm_dir, 0, 3, &mut all_lnk_files);
+        for sm_dir in start_menu_dirs {
+            if sm_dir.is_dir() {
+                Self::collect_lnk_files(sm_dir, 0, 3, &mut all_lnk_files);
+            }
         }
 
         for provider in providers {
@@ -667,6 +676,163 @@ impl OsWindowsLauncher {
             }
         }
         None
+    }
+
+    pub fn scan_directories(
+        providers: &[ProviderDefinition],
+        search_dirs: &[PathBuf],
+        start_menu_dirs: &[PathBuf],
+        include_system_registry_and_path: bool,
+    ) -> Vec<ProviderDiscoveryResult> {
+        let mut results = Vec::new();
+
+        // 1. Scan Registry uninstall entries & App Paths (when scanning live host)
+        if include_system_registry_and_path {
+            #[cfg(windows)]
+            {
+                results.extend(Self::scan_registry_uninstall_keys(providers));
+                results.extend(Self::scan_registry_app_paths(providers));
+            }
+            // 2. Scan Start Menu shortcuts from host locations
+            results.extend(Self::scan_start_menu_shortcuts(providers));
+        }
+
+        if !start_menu_dirs.is_empty() {
+            results.extend(Self::scan_start_menu_directories(
+                start_menu_dirs,
+                providers,
+            ));
+        }
+
+        // 3. Scan well-known Windows directories for each provider
+        for provider in providers {
+            // If already discovered via registry or shortcuts, skip filesystem scan
+            if results.iter().any(|r: &ProviderDiscoveryResult| {
+                r.provider_id == provider.id && r.status == DiscoveryStatus::Confirmed
+            }) {
+                continue;
+            }
+
+            let mut matched_exe_path: Option<String> = None;
+            let mut matched_exe_name: Option<String> = None;
+
+            // Check candidate executables in well-known directories
+            for dir in search_dirs {
+                for candidate in &provider.candidate_windows_executables {
+                    // Check direct path: dir / candidate
+                    let direct = dir.join(candidate);
+                    if direct.is_file() {
+                        matched_exe_path = Some(direct.to_string_lossy().to_string());
+                        matched_exe_name = Some(candidate.clone());
+                        break;
+                    }
+
+                    // Check subfolder path: dir / vendor / candidate
+                    let vendor_sub = dir.join(&provider.vendor).join(candidate);
+                    if vendor_sub.is_file() {
+                        matched_exe_path = Some(vendor_sub.to_string_lossy().to_string());
+                        matched_exe_name = Some(candidate.clone());
+                        break;
+                    }
+
+                    // Check subfolder path: dir / vendor / provider_name / candidate
+                    let vendor_app_sub = dir
+                        .join(&provider.vendor)
+                        .join(&provider.name)
+                        .join(candidate);
+                    if vendor_app_sub.is_file() {
+                        matched_exe_path = Some(vendor_app_sub.to_string_lossy().to_string());
+                        matched_exe_name = Some(candidate.clone());
+                        break;
+                    }
+
+                    // Check subfolder path: dir / provider_name / candidate
+                    let subfolder = dir.join(&provider.name).join(candidate);
+                    if subfolder.is_file() {
+                        matched_exe_path = Some(subfolder.to_string_lossy().to_string());
+                        matched_exe_name = Some(candidate.clone());
+                        break;
+                    }
+
+                    // Check subfolder path: dir / provider_id / candidate
+                    let subfolder_id = dir.join(provider.id.as_str()).join(candidate);
+                    if subfolder_id.is_file() {
+                        matched_exe_path = Some(subfolder_id.to_string_lossy().to_string());
+                        matched_exe_name = Some(candidate.clone());
+                        break;
+                    }
+                }
+                if matched_exe_path.is_some() {
+                    break;
+                }
+            }
+
+            // Check system PATH
+            if include_system_registry_and_path && matched_exe_path.is_none() {
+                if let Ok(path_var) = std::env::var("PATH") {
+                    for path_dir in path_var.split(';') {
+                        let trimmed = path_dir.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        for candidate in &provider.candidate_windows_executables {
+                            if provider.id == ProviderId::Perplexity
+                                && candidate.to_lowercase().contains("comet")
+                            {
+                                continue;
+                            }
+                            let candidate_path = Path::new(trimmed).join(candidate);
+                            if candidate_path.is_file() {
+                                if !WindowsRuntime::is_path_matching_provider(
+                                    &candidate_path,
+                                    provider,
+                                ) {
+                                    continue;
+                                }
+                                matched_exe_path =
+                                    Some(candidate_path.to_string_lossy().to_string());
+                                matched_exe_name = Some(candidate.clone());
+                                break;
+                            }
+                        }
+                        if matched_exe_path.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if let Some(exe_path) = matched_exe_path {
+                results.push(ProviderDiscoveryResult {
+                    provider_id: provider.id,
+                    status: DiscoveryStatus::Confirmed,
+                    match_confidence: MatchConfidence::Confirmed,
+                    source: Some(ApplicationSource::WindowsApp),
+                    matched_package: matched_exe_name,
+                    version: None,
+                    executable_path: Some(exe_path.clone()),
+                    details: Some(format!(
+                        "Discovered installed Windows executable at '{exe_path}'"
+                    )),
+                });
+            } else {
+                results.push(ProviderDiscoveryResult {
+                    provider_id: provider.id,
+                    status: DiscoveryStatus::NotInstalled,
+                    match_confidence: MatchConfidence::None,
+                    source: None,
+                    matched_package: None,
+                    version: None,
+                    executable_path: None,
+                    details: Some(format!(
+                        "No native Windows desktop application found matching {}",
+                        provider.name
+                    )),
+                });
+            }
+        }
+
+        results
     }
 }
 
@@ -1028,9 +1194,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
     fn is_helper_process(&self, pid: u32) -> bool {
         if let Ok(path) = self.get_process_image_path(pid) {
             let clean = path.strip_prefix(r"\\?\").unwrap_or(&path);
-            let file_name = Path::new(clean)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_lowercase())
+            let file_name = WindowsRuntime::windows_file_name(clean)
+                .map(|s| s.to_lowercase())
                 .unwrap_or_default();
             if file_name.contains("crashpad")
                 || file_name.contains("helper")
@@ -1271,149 +1436,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
         &self,
         providers: &[ProviderDefinition],
     ) -> Vec<ProviderDiscoveryResult> {
-        let mut results = Vec::new();
-
-        // 1. Scan Registry uninstall entries & App Paths
-        #[cfg(windows)]
-        {
-            results.extend(Self::scan_registry_uninstall_keys(providers));
-            results.extend(Self::scan_registry_app_paths(providers));
-        }
-
-        // 2. Scan Start Menu shortcuts
-        results.extend(Self::scan_start_menu_shortcuts(providers));
-
-        // 3. Scan well-known Windows directories for each provider
         let search_dirs = Self::get_well_known_directories();
-
-        for provider in providers {
-            // If already discovered via registry or shortcuts, skip filesystem scan
-            if results.iter().any(|r: &ProviderDiscoveryResult| {
-                r.provider_id == provider.id && r.status == DiscoveryStatus::Confirmed
-            }) {
-                continue;
-            }
-
-            let mut matched_exe_path: Option<String> = None;
-            let mut matched_exe_name: Option<String> = None;
-
-            // Check candidate executables in well-known directories
-            for dir in &search_dirs {
-                for candidate in &provider.candidate_windows_executables {
-                    // Check direct path: dir / candidate
-                    let direct = dir.join(candidate);
-                    if direct.is_file() {
-                        matched_exe_path = Some(direct.to_string_lossy().to_string());
-                        matched_exe_name = Some(candidate.clone());
-                        break;
-                    }
-
-                    // Check subfolder path: dir / vendor / candidate
-                    let vendor_sub = dir.join(&provider.vendor).join(candidate);
-                    if vendor_sub.is_file() {
-                        matched_exe_path = Some(vendor_sub.to_string_lossy().to_string());
-                        matched_exe_name = Some(candidate.clone());
-                        break;
-                    }
-
-                    // Check subfolder path: dir / vendor / provider_name / candidate
-                    let vendor_app_sub = dir
-                        .join(&provider.vendor)
-                        .join(&provider.name)
-                        .join(candidate);
-                    if vendor_app_sub.is_file() {
-                        matched_exe_path = Some(vendor_app_sub.to_string_lossy().to_string());
-                        matched_exe_name = Some(candidate.clone());
-                        break;
-                    }
-
-                    // Check subfolder path: dir / provider_name / candidate
-                    let subfolder = dir.join(&provider.name).join(candidate);
-                    if subfolder.is_file() {
-                        matched_exe_path = Some(subfolder.to_string_lossy().to_string());
-                        matched_exe_name = Some(candidate.clone());
-                        break;
-                    }
-
-                    // Check subfolder path: dir / provider_id / candidate
-                    let subfolder_id = dir.join(provider.id.as_str()).join(candidate);
-                    if subfolder_id.is_file() {
-                        matched_exe_path = Some(subfolder_id.to_string_lossy().to_string());
-                        matched_exe_name = Some(candidate.clone());
-                        break;
-                    }
-                }
-                if matched_exe_path.is_some() {
-                    break;
-                }
-            }
-
-            // Check system PATH
-            if matched_exe_path.is_none() {
-                if let Ok(path_var) = std::env::var("PATH") {
-                    for path_dir in path_var.split(';') {
-                        let trimmed = path_dir.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        for candidate in &provider.candidate_windows_executables {
-                            if provider.id == ProviderId::Perplexity
-                                && candidate.to_lowercase().contains("comet")
-                            {
-                                continue;
-                            }
-                            let candidate_path = Path::new(trimmed).join(candidate);
-                            if candidate_path.is_file() {
-                                if !WindowsRuntime::is_path_matching_provider(
-                                    &candidate_path,
-                                    provider,
-                                ) {
-                                    continue;
-                                }
-                                matched_exe_path =
-                                    Some(candidate_path.to_string_lossy().to_string());
-                                matched_exe_name = Some(candidate.clone());
-                                break;
-                            }
-                        }
-                        if matched_exe_path.is_some() {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if let Some(exe_path) = matched_exe_path {
-                results.push(ProviderDiscoveryResult {
-                    provider_id: provider.id,
-                    status: DiscoveryStatus::Confirmed,
-                    match_confidence: MatchConfidence::Confirmed,
-                    source: Some(ApplicationSource::WindowsApp),
-                    matched_package: matched_exe_name,
-                    version: None,
-                    executable_path: Some(exe_path.clone()),
-                    details: Some(format!(
-                        "Discovered installed Windows executable at '{exe_path}'"
-                    )),
-                });
-            } else {
-                results.push(ProviderDiscoveryResult {
-                    provider_id: provider.id,
-                    status: DiscoveryStatus::NotInstalled,
-                    match_confidence: MatchConfidence::None,
-                    source: None,
-                    matched_package: None,
-                    version: None,
-                    executable_path: None,
-                    details: Some(format!(
-                        "No native Windows desktop application found matching {}",
-                        provider.name
-                    )),
-                });
-            }
-        }
-
-        results
+        Self::scan_directories(providers, &search_dirs, &[], true)
     }
 
     fn find_child_process(
@@ -1504,9 +1528,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                         .unwrap_or(&full_path)
                         .to_lowercase();
                     let matches_path = lower_candidates.iter().any(|c| {
-                        Path::new(&full_clean)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_lowercase() == *c)
+                        WindowsRuntime::windows_file_name(&full_clean)
+                            .map(|n| n.to_lowercase() == *c)
                             .unwrap_or(false)
                     });
                     if matches_path && self.is_running(desc_pid, None) {
@@ -1803,9 +1826,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                 if ppid != 0 && ppid != 4 && ppid != current_ai_hub_pid {
                     if let Ok(parent_img) = self.get_process_image_path(ppid) {
                         let clean_parent = parent_img.strip_prefix(r"\\?\").unwrap_or(&parent_img);
-                        let p_name = Path::new(clean_parent)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_lowercase())
+                        let p_name = WindowsRuntime::windows_file_name(clean_parent)
+                            .map(|s| s.to_lowercase())
                             .unwrap_or_default();
                         if WindowsRuntime::is_launcher_shim_name(&p_name)
                             || clean_parent
@@ -1878,9 +1900,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                 if let Ok(child_img) = self.get_process_image_path(pid) {
                     let clean_child = child_img.strip_prefix(r"\\?\").unwrap_or(&child_img);
                     let child_path = Path::new(clean_child);
-                    let child_file_name = child_path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_lowercase())
+                    let child_file_name = WindowsRuntime::windows_file_name(clean_child)
+                        .map(|s| s.to_lowercase())
                         .unwrap_or_default();
 
                     // Check if AI-Hub or Windows system binary or bootstrap shim
@@ -1954,9 +1975,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                     if let Ok(proc_img) = self.get_process_image_path(pid) {
                         let clean = proc_img.strip_prefix(r"\\?\").unwrap_or(&proc_img);
                         let p = Path::new(clean);
-                        let file_name = p
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_lowercase())
+                        let file_name = WindowsRuntime::windows_file_name(clean)
+                            .map(|s| s.to_lowercase())
                             .unwrap_or_default();
 
                         if file_name == "app.exe"
@@ -2098,6 +2118,70 @@ impl WindowsRuntime {
         Self { launcher }
     }
 
+    /// Extracts the final path component (file or directory name) from a Windows or POSIX path string,
+    /// handling both `\` and `/` separators as well as `\\?\` extended-length prefixes on all platforms.
+    pub(crate) fn windows_file_name(path: &str) -> Option<&str> {
+        let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let trimmed = clean.trim_end_matches(|c| c == '\\' || c == '/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+        {
+            return None;
+        }
+        let segment = match trimmed.rfind(['\\', '/']) {
+            Some(idx) => &trimmed[idx + 1..],
+            None => {
+                if trimmed.len() > 2
+                    && trimmed.as_bytes()[0].is_ascii_alphabetic()
+                    && trimmed.as_bytes()[1] == b':'
+                {
+                    &trimmed[2..]
+                } else {
+                    trimmed
+                }
+            }
+        };
+        if segment.is_empty() {
+            None
+        } else {
+            Some(segment)
+        }
+    }
+
+    /// Extracts the parent directory slice from a Windows or POSIX path string,
+    /// handling both `\` and `/` separators as well as `\\?\` prefixes on all platforms.
+    pub(crate) fn windows_parent(path: &str) -> Option<&str> {
+        let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let trimmed = clean.trim_end_matches(|c| c == '\\' || c == '/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+        {
+            return None;
+        }
+        match trimmed.rfind(['\\', '/']) {
+            Some(0) => Some(&trimmed[..1]),
+            Some(idx) => {
+                if idx == 2
+                    && trimmed.as_bytes()[0].is_ascii_alphabetic()
+                    && trimmed.as_bytes()[1] == b':'
+                {
+                    Some(&trimmed[..3])
+                } else {
+                    Some(&trimmed[..idx])
+                }
+            }
+            None => None,
+        }
+    }
+
     pub fn is_shared_system_dir(dir: &Path) -> bool {
         let dir_str = dir.to_string_lossy().to_lowercase();
         let clean = dir_str
@@ -2127,14 +2211,13 @@ impl WindowsRuntime {
     pub fn get_application_root_dir(exe_path: &Path) -> Option<PathBuf> {
         let clean = exe_path.to_string_lossy();
         let clean_str = clean.strip_prefix(r"\\?\").unwrap_or(&clean);
-        let p = Path::new(clean_str);
-        let parent = p.parent()?;
+        let parent = Self::windows_parent(clean_str)?;
 
-        if Self::is_shared_system_dir(parent) {
+        if Self::is_shared_system_dir(Path::new(parent)) {
             return None;
         }
 
-        if let Some(folder_name) = parent.file_name().and_then(|f| f.to_str()) {
+        if let Some(folder_name) = Self::windows_file_name(parent) {
             let lower = folder_name.to_lowercase();
             if lower.starts_with("app-")
                 || lower.starts_with("app_")
@@ -2143,14 +2226,14 @@ impl WindowsRuntime {
                 || lower == "resources"
                 || lower == "app"
             {
-                if let Some(grandparent) = parent.parent() {
-                    if !Self::is_shared_system_dir(grandparent) {
-                        return Some(grandparent.to_path_buf());
+                if let Some(grandparent) = Self::windows_parent(parent) {
+                    if !Self::is_shared_system_dir(Path::new(grandparent)) {
+                        return Some(PathBuf::from(grandparent));
                     }
                 }
             }
         }
-        Some(parent.to_path_buf())
+        Some(PathBuf::from(parent))
     }
 
     pub fn is_path_matching_provider(path: &Path, provider: &ProviderDefinition) -> bool {
@@ -2159,9 +2242,8 @@ impl WindowsRuntime {
             .strip_prefix(r"\\?\")
             .unwrap_or(&path_str)
             .replace('/', "\\");
-        let parent = Path::new(&clean)
-            .parent()
-            .map(|p| p.to_string_lossy().to_lowercase())
+        let parent = Self::windows_parent(&clean)
+            .map(|p| p.to_lowercase())
             .unwrap_or_default();
 
         let id_str = provider.id.as_str().to_lowercase();
@@ -2275,10 +2357,8 @@ impl WindowsRuntime {
         // Canonical executable path and identity validation
         let img_path = launcher.get_process_image_path(daemon_pid).ok()?;
         let clean_img = img_path.strip_prefix(r"\\?\").unwrap_or(&img_path);
-        let p = Path::new(clean_img);
-        let file_name = p
-            .file_name()
-            .map(|f| f.to_string_lossy().to_lowercase())
+        let file_name = Self::windows_file_name(clean_img)
+            .map(|f| f.to_lowercase())
             .unwrap_or_default();
         if file_name != "kimi-webbridge.exe" {
             return None;
@@ -2379,9 +2459,9 @@ impl WindowsRuntime {
     }
 
     pub fn is_known_delegating_launcher(provider_id: ProviderId, exe_path: &Path) -> bool {
-        let file_name = exe_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_lowercase())
+        let exe_str = exe_path.to_string_lossy();
+        let file_name = Self::windows_file_name(&exe_str)
+            .map(|s| s.to_lowercase())
             .unwrap_or_default();
         match provider_id {
             ProviderId::Gemini => file_name == "geminiapplauncher.exe",
@@ -2513,9 +2593,8 @@ impl RuntimePlatform for WindowsRuntime {
         // Capture process creation ticks for PID reuse protection
         let creation_ticks = self.launcher.get_process_creation_time(pid).ok();
 
-        let proc_name = exe_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
+        let proc_name = Self::windows_file_name(&app.executable_path)
+            .map(|s| s.to_string())
             .unwrap_or_else(|| app.executable_path.clone());
 
         let mut final_pid = pid;
@@ -2557,9 +2636,8 @@ impl RuntimePlatform for WindowsRuntime {
                 final_ticks = self.launcher.get_process_creation_time(existing_pid).ok();
                 if let Ok(img) = self.launcher.get_process_image_path(existing_pid) {
                     let clean = img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                    final_proc_name = Path::new(&clean)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
+                    final_proc_name = Self::windows_file_name(&clean)
+                        .map(|s| s.to_string())
                         .unwrap_or_else(|| clean.clone());
                     final_exe_path = Some(clean);
                 }
@@ -2577,9 +2655,8 @@ impl RuntimePlatform for WindowsRuntime {
                     final_pid = pid;
                     if let Ok(img) = self.launcher.get_process_image_path(pid) {
                         let clean = img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                        final_proc_name = Path::new(&clean)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string())
+                        final_proc_name = Self::windows_file_name(&clean)
+                            .map(|s| s.to_string())
                             .unwrap_or_else(|| clean.clone());
                         final_exe_path = Some(clean);
                     }
@@ -2609,9 +2686,8 @@ impl RuntimePlatform for WindowsRuntime {
                                     {
                                         let clean =
                                             img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                                        let child_name = Path::new(&clean)
-                                            .file_name()
-                                            .map(|s| s.to_string_lossy().to_string())
+                                        let child_name = Self::windows_file_name(&clean)
+                                            .map(|s| s.to_string())
                                             .unwrap_or_else(|| clean.clone());
                                         if !Self::is_launcher_shim_name(&child_name) {
                                             final_pid = child_pid;
@@ -2638,9 +2714,8 @@ impl RuntimePlatform for WindowsRuntime {
                                 {
                                     let clean =
                                         img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                                    let m_name = Path::new(&clean)
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().to_string())
+                                    let m_name = Self::windows_file_name(&clean)
+                                        .map(|s| s.to_string())
                                         .unwrap_or_else(|| clean.clone());
                                     if !Self::is_launcher_shim_name(&m_name) {
                                         final_pid = existing_pid;
@@ -2682,9 +2757,8 @@ impl RuntimePlatform for WindowsRuntime {
                         if valid_association && !self.launcher.is_helper_process(child_pid) {
                             if let Ok(img) = self.launcher.get_process_image_path(child_pid) {
                                 let clean = img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                                let child_name = Path::new(&clean)
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
+                                let child_name = Self::windows_file_name(&clean)
+                                    .map(|s| s.to_string())
                                     .unwrap_or_else(|| clean.clone());
                                 if !Self::is_launcher_shim_name(&child_name) {
                                     final_pid = child_pid;
@@ -2720,9 +2794,8 @@ impl RuntimePlatform for WindowsRuntime {
                                     {
                                         let clean =
                                             img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
-                                        let m_name = Path::new(&clean)
-                                            .file_name()
-                                            .map(|s| s.to_string_lossy().to_string())
+                                        let m_name = Self::windows_file_name(&clean)
+                                            .map(|s| s.to_string())
                                             .unwrap_or_else(|| clean.clone());
                                         if !Self::is_launcher_shim_name(&m_name) {
                                             final_pid = main_pid;
@@ -2857,9 +2930,7 @@ impl RuntimePlatform for WindowsRuntime {
             .strip_prefix(r"\\?\")
             .unwrap_or(&raw_image_path);
         let img_p = Path::new(image_path);
-        let img_file_name = img_p
-            .file_name()
-            .map(|s| s.to_string_lossy().to_lowercase());
+        let img_file_name = Self::windows_file_name(image_path).map(|s| s.to_lowercase());
 
         // Check if image is a transient bootstrap shim (never valid as persistent application)
         if let Some(name) = &img_file_name {
@@ -2878,9 +2949,8 @@ impl RuntimePlatform for WindowsRuntime {
         // Check against recorded executable path
         if let Some(rec) = &process.executable_path {
             let rec_clean = rec.strip_prefix(r"\\?\").unwrap_or(rec);
-            let is_shim = Path::new(rec_clean)
-                .file_name()
-                .map(|n| Self::is_launcher_shim_name(&n.to_string_lossy()))
+            let is_shim = Self::windows_file_name(rec_clean)
+                .map(Self::is_launcher_shim_name)
                 .unwrap_or(false);
             if !is_shim {
                 if image_path.eq_ignore_ascii_case(rec_clean) {
@@ -2949,9 +3019,8 @@ impl RuntimePlatform for WindowsRuntime {
         if matched {
             if let Some(rec) = &process.executable_path {
                 let rec_clean = rec.strip_prefix(r"\\?\").unwrap_or(rec);
-                let is_shim = Path::new(rec_clean)
-                    .file_name()
-                    .map(|n| Self::is_launcher_shim_name(&n.to_string_lossy()))
+                let is_shim = Self::windows_file_name(rec_clean)
+                    .map(Self::is_launcher_shim_name)
                     .unwrap_or(false);
                 if !is_shim {
                     if let Some(rec_root) = Self::get_application_root_dir(Path::new(rec_clean)) {
@@ -3041,9 +3110,8 @@ impl RuntimePlatform for WindowsRuntime {
                 if self.launcher.is_running(f_pid, None) {
                     if let Ok(img) = self.launcher.get_process_image_path(f_pid) {
                         let clean = img.strip_prefix(r"\\?\").unwrap_or(&img);
-                        let file_name = Path::new(clean)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_lowercase())
+                        let file_name = Self::windows_file_name(clean)
+                            .map(|s| s.to_lowercase())
                             .unwrap_or_default();
                         if Self::is_launcher_shim_name(&file_name) {
                             continue;
@@ -3143,9 +3211,8 @@ impl RuntimePlatform for WindowsRuntime {
                         }
                     } else if let Ok(current_img) = self.launcher.get_process_image_path(p) {
                         let clean = current_img.strip_prefix(r"\\?\").unwrap_or(&current_img);
-                        let file_name = Path::new(clean)
-                            .file_name()
-                            .map(|f| f.to_string_lossy().to_lowercase())
+                        let file_name = Self::windows_file_name(clean)
+                            .map(|f| f.to_lowercase())
                             .unwrap_or_default();
                         let expected_name = process.process_name.to_lowercase();
                         if !expected_name.is_empty() && file_name != expected_name {
@@ -3159,9 +3226,8 @@ impl RuntimePlatform for WindowsRuntime {
                     // Companion process: verify not a launcher shim
                     if let Ok(img) = self.launcher.get_process_image_path(p) {
                         let clean = img.strip_prefix(r"\\?\").unwrap_or(&img);
-                        let file_name = Path::new(clean)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_lowercase())
+                        let file_name = Self::windows_file_name(clean)
+                            .map(|s| s.to_lowercase())
                             .unwrap_or_default();
                         if Self::is_launcher_shim_name(&file_name) {
                             continue;
@@ -3311,9 +3377,7 @@ impl RuntimePlatform for WindowsRuntime {
                         .as_ref()
                         .and_then(|img| {
                             let clean = img.strip_prefix(r"\\?\").unwrap_or(img);
-                            Path::new(clean)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
+                            Self::windows_file_name(clean).map(|n| n.to_string())
                         })
                         .unwrap_or_else(|| format!("{}-child", process.process_name));
 
@@ -3375,9 +3439,8 @@ impl RuntimePlatform for WindowsRuntime {
                 // Safety: Do not treat launcher shims as proof of active main application
                 if let Some(ref img) = image_path {
                     let clean = img.strip_prefix(r"\\?\").unwrap_or(img);
-                    let file_name = Path::new(clean)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_lowercase())
+                    let file_name = Self::windows_file_name(clean)
+                        .map(|s| s.to_lowercase())
                         .unwrap_or_default();
                     if Self::is_launcher_shim_name(&file_name) {
                         continue;
@@ -3392,9 +3455,7 @@ impl RuntimePlatform for WindowsRuntime {
                     .as_ref()
                     .and_then(|p| {
                         let clean = p.strip_prefix(r"\\?\").unwrap_or(p);
-                        Path::new(clean)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
+                        Self::windows_file_name(clean).map(|n| n.to_string())
                     })
                     .unwrap_or_else(|| format!("{}.exe", provider.id.as_str()));
 

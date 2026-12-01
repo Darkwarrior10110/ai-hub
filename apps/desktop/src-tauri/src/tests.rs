@@ -315,42 +315,63 @@ fn test_discover_all_providers_lifecycle_updates_without_marking_running() {
         );
     }
 
-    // On this host, chatgpt-desktop and gemini-desktop are real installed snaps!
-    // Check if chatgpt or gemini are confirmed when snap query succeeded without timeout
+    // On hosts where chatgpt-desktop and gemini-desktop snaps are actually installed,
+    // verify discovery confirmation transitions lifecycle state to Installed (never Running).
     if snapshot.is_snap_available && snapshot.diagnostics.is_none() {
-        let chatgpt_res = snapshot
-            .results
-            .iter()
-            .find(|r| r.provider_id == ProviderId::ChatGPT)
-            .unwrap();
-        assert_eq!(chatgpt_res.status, DiscoveryStatus::Confirmed);
-        assert_eq!(
-            chatgpt_res.matched_package,
-            Some("chatgpt-desktop".to_string())
-        );
+        for pid in [ProviderId::ChatGPT, ProviderId::Gemini] {
+            let res = snapshot
+                .results
+                .iter()
+                .find(|r| r.provider_id == pid)
+                .unwrap();
+            if res.status == DiscoveryStatus::Confirmed {
+                let state = manager.get_provider_state(pid).unwrap();
+                assert_eq!(state.lifecycle_state, ApplicationLifecycleState::Installed);
+            }
+        }
+    }
 
-        let chatgpt_state = manager.get_provider_state(ProviderId::ChatGPT).unwrap();
-        assert_eq!(
-            chatgpt_state.lifecycle_state,
-            ApplicationLifecycleState::Installed
-        );
-
-        let gemini_res = snapshot
-            .results
-            .iter()
-            .find(|r| r.provider_id == ProviderId::Gemini)
-            .unwrap();
-        assert_eq!(gemini_res.status, DiscoveryStatus::Confirmed);
-        assert_eq!(
-            gemini_res.matched_package,
-            Some("gemini-desktop".to_string())
-        );
-
-        let gemini_state = manager.get_provider_state(ProviderId::Gemini).unwrap();
-        assert_eq!(
-            gemini_state.lifecycle_state,
-            ApplicationLifecycleState::Installed
-        );
+    // Deterministic verification: when discovery confirms providers, lifecycle updates to Installed
+    // and never Running, with process remaining None.
+    let mock = Arc::new(MockWindowsProcessLauncher::new(9001, false, 1000));
+    {
+        let mut results = mock.discovery_results.lock().unwrap();
+        results.push(ProviderDiscoveryResult {
+            provider_id: ProviderId::ChatGPT,
+            status: DiscoveryStatus::Confirmed,
+            match_confidence: crate::domain::discovery::MatchConfidence::Confirmed,
+            source: Some(crate::domain::discovery::ApplicationSource::WindowsApp),
+            matched_package: Some("ChatGPT.exe".to_string()),
+            version: Some("1.0.0".to_string()),
+            executable_path: Some("C:\\Program Files\\ChatGPT\\ChatGPT.exe".to_string()),
+            details: None,
+        });
+        results.push(ProviderDiscoveryResult {
+            provider_id: ProviderId::Gemini,
+            status: DiscoveryStatus::Confirmed,
+            match_confidence: crate::domain::discovery::MatchConfidence::Confirmed,
+            source: Some(crate::domain::discovery::ApplicationSource::WindowsApp),
+            matched_package: Some("Gemini.exe".to_string()),
+            version: Some("1.0.0".to_string()),
+            executable_path: Some(
+                "C:\\Users\\Mock\\AppData\\Local\\Google\\Gemini\\Gemini.exe".to_string(),
+            ),
+            details: None,
+        });
+    }
+    let mock_manager = AppLifecycleManager::new(Box::new(WindowsRuntime::with_launcher(mock)));
+    let mock_snapshot = mock_manager
+        .discover_all_providers()
+        .expect("Mock discovery scan must succeed");
+    assert_eq!(mock_snapshot.results.len(), 2);
+    for p in mock_manager.list_providers() {
+        let state = mock_manager.get_provider_state(p.id).unwrap();
+        assert_ne!(state.lifecycle_state, ApplicationLifecycleState::Running);
+        assert!(state.process.is_none());
+    }
+    for pid in [ProviderId::ChatGPT, ProviderId::Gemini] {
+        let state = mock_manager.get_provider_state(pid).unwrap();
+        assert_eq!(state.lifecycle_state, ApplicationLifecycleState::Installed);
     }
 }
 
@@ -2590,6 +2611,31 @@ use crate::domain::{
 };
 use crate::runtime::windows::{is_generic_windows_keyword, WindowsProcessLauncher};
 
+struct TempTestDir {
+    path: std::path::PathBuf,
+}
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ai_hub_{prefix}_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        Self { path: dir }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 #[derive(Debug)]
 struct MockWindowsProcessLauncher {
     spawn_result: Mutex<Result<u32, RuntimeError>>,
@@ -2748,9 +2794,8 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
 
         if let Some(path) = self.image_paths.lock().unwrap().get(&pid) {
             let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
-            let file_name = std::path::Path::new(clean)
-                .file_name()
-                .map(|s| s.to_string_lossy().to_lowercase())
+            let file_name = WindowsRuntime::windows_file_name(clean)
+                .map(|s| s.to_lowercase())
                 .unwrap_or_default();
             if file_name.contains("crashpad")
                 || file_name.contains("helper")
@@ -2839,9 +2884,8 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
             if running.contains(&pid) && !child_pids.contains(&pid) && !self.is_helper_process(pid)
             {
                 let clean = img.strip_prefix(r"\\?\").unwrap_or(&img);
-                let img_file = std::path::Path::new(clean)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_lowercase())
+                let img_file = WindowsRuntime::windows_file_name(clean)
+                    .map(|n| n.to_lowercase())
                     .unwrap_or_default();
                 if lower_candidates.iter().any(|c| img_file == *c) && !result.contains(&pid) {
                     matching_pids.push(pid);
@@ -3434,18 +3478,22 @@ fn test_claude_host_scan_discovery_confirmation() {
     use crate::runtime::WindowsProcessLauncher;
 
     let registry = ProviderRegistry::new();
-    let launcher = OsWindowsLauncher::new();
-    let results = launcher.scan_installed_applications(&registry.list());
+    let providers = registry.list();
 
-    // Claude is installed on this Windows host via Microsoft Store, so scan must discover it
-    let claude_result = results.iter().find(|r| r.provider_id == ProviderId::Claude);
-    assert!(
-        claude_result.is_some(),
-        "Claude must be discovered on this host where it is installed"
-    );
-    let claude = claude_result.unwrap();
+    // Deterministic filesystem scan verification simulating WindowsApps store installation
+    let temp_root = TempTestDir::new("claude_discovery");
+    let windows_apps = temp_root.path().join("Microsoft").join("WindowsApps");
+    std::fs::create_dir_all(&windows_apps).expect("create mock WindowsApps dir");
+    let mock_claude = windows_apps.join("claude-desktop-msstore.exe");
+    std::fs::write(&mock_claude, b"MZ").expect("write mock Claude executable");
+
+    let deterministic_results =
+        OsWindowsLauncher::scan_directories(&providers, &[windows_apps], &[], false);
+    let claude = deterministic_results
+        .iter()
+        .find(|r| r.provider_id == ProviderId::Claude)
+        .expect("Claude discovery entry must exist");
     assert_eq!(claude.status, DiscoveryStatus::Confirmed);
-    assert!(claude.executable_path.is_some());
     let path = claude.executable_path.as_ref().unwrap();
     assert!(
         path.ends_with("claude-desktop-msstore.exe")
@@ -3453,6 +3501,31 @@ fn test_claude_host_scan_discovery_confirmation() {
             || path.ends_with("claude.exe"),
         "Claude executable path should end with a known binary name, got: {path}"
     );
+
+    // Also verify real host scan completes cleanly for all providers without failing on hosts where Claude is absent
+    let launcher = OsWindowsLauncher::new();
+    let host_results = launcher.scan_installed_applications(&providers);
+    for p in &providers {
+        assert!(
+            host_results.iter().any(|r| r.provider_id == p.id),
+            "Host scan must return an entry for provider {}",
+            p.id.as_str()
+        );
+    }
+    if let Some(host_claude) = host_results
+        .iter()
+        .find(|r| r.provider_id == ProviderId::Claude)
+    {
+        if host_claude.status == DiscoveryStatus::Confirmed {
+            let host_path = host_claude.executable_path.as_ref().unwrap();
+            assert!(
+                host_path.ends_with("claude-desktop-msstore.exe")
+                    || host_path.ends_with("Claude.exe")
+                    || host_path.ends_with("claude.exe"),
+                "Host Claude executable path should end with a known binary name, got: {host_path}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -3797,24 +3870,56 @@ fn test_bug_c_host_chatgpt_and_gemini_discovery() {
     use crate::runtime::WindowsProcessLauncher;
 
     let registry = ProviderRegistry::new();
+    let providers = registry.list();
+
+    // Deterministic filesystem scan verification simulating installed ChatGPT and Gemini
+    let temp_root = TempTestDir::new("chatgpt_gemini_discovery");
+    let chatgpt_dir = temp_root.path().join("OpenAI").join("ChatGPT");
+    let gemini_dir = temp_root.path().join("Google").join("Gemini");
+    std::fs::create_dir_all(&chatgpt_dir).expect("create mock ChatGPT dir");
+    std::fs::create_dir_all(&gemini_dir).expect("create mock Gemini dir");
+    std::fs::write(chatgpt_dir.join("ChatGPT Classic.exe"), b"MZ").expect("write mock ChatGPT");
+    std::fs::write(gemini_dir.join("GeminiAppLauncher.exe"), b"MZ").expect("write mock Gemini");
+
+    let deterministic_results = OsWindowsLauncher::scan_directories(
+        &providers,
+        &[temp_root.path().to_path_buf()],
+        &[],
+        false,
+    );
+    let chatgpt = deterministic_results
+        .iter()
+        .find(|r| r.provider_id == ProviderId::ChatGPT)
+        .expect("ChatGPT discovery entry must exist");
+    assert_eq!(chatgpt.status, DiscoveryStatus::Confirmed);
+    assert!(chatgpt.executable_path.is_some());
+
+    let gemini = deterministic_results
+        .iter()
+        .find(|r| r.provider_id == ProviderId::Gemini)
+        .expect("Gemini discovery entry must exist");
+    assert_eq!(gemini.status, DiscoveryStatus::Confirmed);
+    assert!(gemini.executable_path.is_some());
+
+    // Also verify real host scan completes cleanly for all providers without failing on clean CI hosts
     let launcher = OsWindowsLauncher::new();
-    let results = launcher.scan_installed_applications(&registry.list());
+    let results = launcher.scan_installed_applications(&providers);
+    for p in &providers {
+        assert!(
+            results.iter().any(|r| r.provider_id == p.id),
+            "Host scan must return an entry for provider {}",
+            p.id.as_str()
+        );
+    }
     for r in &results {
         println!(
             "FOUND: {:?} -> status={:?} path={:?}",
             r.provider_id, r.status, r.executable_path
         );
+        if r.status == DiscoveryStatus::Confirmed {
+            assert!(r.executable_path.is_some());
+        }
     }
-
-    let chatgpt = results
-        .iter()
-        .find(|r| r.provider_id == ProviderId::ChatGPT);
-    assert!(chatgpt.is_some(), "ChatGPT must be discovered on host");
-    assert_eq!(chatgpt.unwrap().status, DiscoveryStatus::Confirmed);
-
-    let gemini = results.iter().find(|r| r.provider_id == ProviderId::Gemini);
-    assert!(gemini.is_some(), "Gemini must be discovered on host");
-    assert_eq!(gemini.unwrap().status, DiscoveryStatus::Confirmed);
 }
 
 #[test]
@@ -6402,11 +6507,18 @@ fn test_phase3_4_gemini_find_associated_process_adopts_valid_launcher_companion(
 
 #[test]
 fn test_phase3_4_gemini_launch_application_delegates_to_main_gemini_process() {
+    let temp_dir = TempTestDir::new("gemini_launch_delegates");
+    let gemini_dir = temp_dir.path().join("Google").join("Gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create temp Gemini dir");
+    let launcher_exe_path = gemini_dir.join("GeminiAppLauncher.exe");
+    std::fs::write(&launcher_exe_path, b"MZ").expect("write temp GeminiAppLauncher.exe");
+    let launcher_exe_str = launcher_exe_path.to_string_lossy().to_string();
+
     let mock = Arc::new(MockWindowsProcessLauncher::new(1000, true, 1000));
-    mock.image_paths.lock().unwrap().insert(
-        1000,
-        "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\GeminiAppLauncher.exe".to_string(),
-    );
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(1000, launcher_exe_str.clone());
     mock.creation_times.lock().unwrap().insert(1000, 1000);
     mock.running_pids.lock().unwrap().insert(1000);
 
@@ -6418,7 +6530,7 @@ fn test_phase3_4_gemini_launch_application_delegates_to_main_gemini_process() {
         1000,
         2000,
         1050,
-        "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\Gemini.exe",
+        "C:\\Users\\Mock\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\Gemini.exe",
     );
 
     let runtime = WindowsRuntime::with_launcher(mock.clone());
@@ -6427,8 +6539,7 @@ fn test_phase3_4_gemini_launch_application_delegates_to_main_gemini_process() {
         display_name: "Gemini".to_string(),
         version: Some("1.19.0".to_string()),
         launch_type: LaunchType::WindowsApp,
-        executable_path: "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\GeminiAppLauncher.exe"
-            .to_string(),
+        executable_path: launcher_exe_str,
         launch_args: vec![],
         icon_path: None,
         package_id: None,
@@ -6446,11 +6557,18 @@ fn test_phase3_4_gemini_launch_application_delegates_to_main_gemini_process() {
 
 #[test]
 fn test_phase3_4_gemini_launch_application_launcher_only_adopts_launcher() {
+    let temp_dir = TempTestDir::new("gemini_launch_only");
+    let gemini_dir = temp_dir.path().join("Google").join("Gemini");
+    std::fs::create_dir_all(&gemini_dir).expect("create temp Gemini dir");
+    let launcher_exe_path = gemini_dir.join("GeminiAppLauncher.exe");
+    std::fs::write(&launcher_exe_path, b"MZ").expect("write temp GeminiAppLauncher.exe");
+    let launcher_exe_str = launcher_exe_path.to_string_lossy().to_string();
+
     let mock = Arc::new(MockWindowsProcessLauncher::new(1000, true, 1000));
-    mock.image_paths.lock().unwrap().insert(
-        1000,
-        "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\GeminiAppLauncher.exe".to_string(),
-    );
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(1000, launcher_exe_str.clone());
     mock.creation_times.lock().unwrap().insert(1000, 1000);
     mock.running_pids.lock().unwrap().insert(1000);
 
@@ -6463,8 +6581,7 @@ fn test_phase3_4_gemini_launch_application_launcher_only_adopts_launcher() {
         display_name: "Gemini".to_string(),
         version: Some("1.19.0".to_string()),
         launch_type: LaunchType::WindowsApp,
-        executable_path: "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\GeminiAppLauncher.exe"
-            .to_string(),
+        executable_path: launcher_exe_str,
         launch_args: vec![],
         icon_path: None,
         package_id: None,
@@ -7443,9 +7560,19 @@ fn test_scenario_11_process_metadata_unavailable() {
 
 #[test]
 fn test_scenario_18_resource_saver_enforced_switching() {
+    let temp_dir = TempTestDir::new("resource_saver_switch");
+    let perp_dir = temp_dir
+        .path()
+        .join("Perplexity")
+        .join("Comet")
+        .join("Application");
+    std::fs::create_dir_all(&perp_dir).expect("create temp Perplexity dir");
+    let perp_exe_path = perp_dir.join("comet.exe");
+    std::fs::write(&perp_exe_path, b"MZ").expect("write temp comet.exe");
+    let perp_exe = perp_exe_path.to_string_lossy().to_string();
+
     let mock = Arc::new(MockWindowsProcessLauncher::new(70000, true, 7000));
     let grok_exe = "C:\\Program Files\\Grok\\Grok.exe";
-    let perp_exe = "C:\\Users\\HP\\AppData\\Local\\Perplexity\\Comet\\Application\\comet.exe";
     mock.image_paths
         .lock()
         .unwrap()
@@ -7453,7 +7580,7 @@ fn test_scenario_18_resource_saver_enforced_switching() {
     mock.image_paths
         .lock()
         .unwrap()
-        .insert(71000, perp_exe.to_string());
+        .insert(71000, perp_exe.clone());
     mock.creation_times.lock().unwrap().insert(70000, 7000);
     mock.creation_times.lock().unwrap().insert(71000, 7100);
     mock.running_pids.lock().unwrap().insert(70000);
@@ -7622,6 +7749,7 @@ fn test_check_real_host_states() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "Live integration test requiring Kimi, ChatGPT, and Claude desktop applications installed on the host"]
 fn test_live_switch_kimi_chatgpt_claude() {
     let runtime = Box::new(WindowsRuntime::new());
     let manager = AppLifecycleManager::new(runtime);
@@ -7690,4 +7818,76 @@ fn test_live_switch_kimi_chatgpt_claude() {
         claude_state_after.lifecycle_state,
         ApplicationLifecycleState::Installed
     );
+}
+
+#[test]
+fn test_cross_platform_windows_path_parsing_and_matching() {
+    use std::path::Path;
+
+    assert_eq!(
+        WindowsRuntime::windows_file_name(r"C:\Program Files\ChatGPT\ChatGPT.exe"),
+        Some("ChatGPT.exe")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_file_name(
+            r"\\?\C:\Users\Mock\AppData\Local\Google\Gemini\GeminiAppLauncher.exe"
+        ),
+        Some("GeminiAppLauncher.exe")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_file_name(r"C:/AI-Hub/app.exe/"),
+        Some("app.exe")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_file_name("/tmp/ai_hub_test/comet.exe"),
+        Some("comet.exe")
+    );
+    assert_eq!(WindowsRuntime::windows_file_name(r"C:\"), None);
+    assert_eq!(WindowsRuntime::windows_file_name(""), None);
+    assert_eq!(
+        WindowsRuntime::windows_file_name("C:relative.exe"),
+        Some("relative.exe")
+    );
+
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"C:\Program Files\ChatGPT\ChatGPT.exe"),
+        Some(r"C:\Program Files\ChatGPT")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"\\?\C:\Program Files\ChatGPT\ChatGPT.exe"),
+        Some(r"C:\Program Files\ChatGPT")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"C:\Program Files"),
+        Some(r"C:\")
+    );
+    assert_eq!(WindowsRuntime::windows_parent(r"C:\"), None);
+    assert_eq!(WindowsRuntime::windows_parent("ChatGPT.exe"), None);
+    assert_eq!(
+        WindowsRuntime::windows_parent("/tmp/ai_hub_test/perplexity/comet.exe"),
+        Some("/tmp/ai_hub_test/perplexity")
+    );
+
+    let root = WindowsRuntime::get_application_root_dir(Path::new(
+        r"C:\Users\Mock\AppData\Local\Google\Gemini\app-1.19.0\Gemini.exe",
+    ));
+    assert_eq!(
+        root.as_ref().map(|p| p.to_string_lossy().to_string()),
+        Some(r"C:\Users\Mock\AppData\Local\Google\Gemini".to_string())
+    );
+    assert_eq!(
+        WindowsRuntime::get_application_root_dir(Path::new(r"C:\Windows\System32\cmd.exe")),
+        None
+    );
+
+    let registry = ProviderRegistry::new();
+    let chatgpt = registry.get(ProviderId::ChatGPT).unwrap();
+    assert!(WindowsRuntime::is_path_matching_provider(
+        Path::new(r"C:\Program Files\ChatGPT\ChatGPT.exe"),
+        chatgpt
+    ));
+    assert!(!WindowsRuntime::is_path_matching_provider(
+        Path::new(r"C:\Program Files\Unrelated\ChatGPT.exe"),
+        chatgpt
+    ));
 }
