@@ -11,6 +11,7 @@ use crate::domain::{
     resource::{ResourceSnapshot, SystemMemory},
 };
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -2118,30 +2119,74 @@ impl WindowsRuntime {
         Self { launcher }
     }
 
+    fn is_unc_verbatim_prefix(path: &str) -> bool {
+        path.len() >= 8
+            && path.as_bytes()[..4] == *b"\\\\?\\"
+            && path.as_bytes()[4..7].eq_ignore_ascii_case(b"UNC")
+            && (path.as_bytes()[7] == b'\\' || path.as_bytes()[7] == b'/')
+    }
+
+    /// Normalizes Windows extended-length prefixes (`\\?\C:\...` -> `C:\...`,
+    /// `\\?\UNC\server\share\...` -> `\\server\share\...`).
+    pub(crate) fn strip_windows_extended_prefix(path: &str) -> Cow<'_, str> {
+        if Self::is_unc_verbatim_prefix(path) {
+            Cow::Owned(format!(r"\\{}", &path[8..]))
+        } else if let Some(stripped) = path.strip_prefix(r"\\?\") {
+            Cow::Borrowed(stripped)
+        } else {
+            Cow::Borrowed(path)
+        }
+    }
+
     /// Extracts the final path component (file or directory name) from a Windows or POSIX path string,
-    /// handling both `\` and `/` separators as well as `\\?\` extended-length prefixes on all platforms.
+    /// handling both `\` and `/` separators as well as `\\?\` and `\\?\UNC\` prefixes on all platforms.
     pub(crate) fn windows_file_name(path: &str) -> Option<&str> {
-        let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
-        let trimmed = clean.trim_end_matches(|c| c == '\\' || c == '/');
-        if trimmed.is_empty() {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if Self::is_unc_verbatim_prefix(trimmed) {
+            let rest = &trimmed[8..];
+            let first_sep = rest.find(['\\', '/'])?;
+            let after_server = &rest[first_sep + 1..];
+            let last_rel_sep = after_server.rfind(['\\', '/'])?;
+            let segment = &after_server[last_rel_sep + 1..];
+            return if segment.is_empty() {
+                None
+            } else {
+                Some(segment)
+            };
+        }
+
+        let clean = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+        if let Some(rest) = clean.strip_prefix(r"\\") {
+            let first_sep = rest.find(['\\', '/'])?;
+            let after_server = &rest[first_sep + 1..];
+            let last_rel_sep = after_server.rfind(['\\', '/'])?;
+            let segment = &after_server[last_rel_sep + 1..];
+            return if segment.is_empty() {
+                None
+            } else {
+                Some(segment)
+            };
+        }
+
+        if clean.is_empty() {
             return None;
         }
-        if trimmed.len() == 2
-            && trimmed.as_bytes()[0].is_ascii_alphabetic()
-            && trimmed.as_bytes()[1] == b':'
+        if clean.len() == 2
+            && clean.as_bytes()[0].is_ascii_alphabetic()
+            && clean.as_bytes()[1] == b':'
         {
             return None;
         }
-        let segment = match trimmed.rfind(['\\', '/']) {
-            Some(idx) => &trimmed[idx + 1..],
+        let segment = match clean.rfind(['\\', '/']) {
+            Some(idx) => &clean[idx + 1..],
             None => {
-                if trimmed.len() > 2
-                    && trimmed.as_bytes()[0].is_ascii_alphabetic()
-                    && trimmed.as_bytes()[1] == b':'
+                if clean.len() > 2
+                    && clean.as_bytes()[0].is_ascii_alphabetic()
+                    && clean.as_bytes()[1] == b':'
                 {
-                    &trimmed[2..]
+                    &clean[2..]
                 } else {
-                    trimmed
+                    clean
                 }
             }
         };
@@ -2153,29 +2198,44 @@ impl WindowsRuntime {
     }
 
     /// Extracts the parent directory slice from a Windows or POSIX path string,
-    /// handling both `\` and `/` separators as well as `\\?\` prefixes on all platforms.
+    /// handling both `\` and `/` separators as well as `\\?\` and `\\?\UNC\` prefixes on all platforms.
     pub(crate) fn windows_parent(path: &str) -> Option<&str> {
-        let clean = path.strip_prefix(r"\\?\").unwrap_or(path);
-        let trimmed = clean.trim_end_matches(|c| c == '\\' || c == '/');
-        if trimmed.is_empty() {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if Self::is_unc_verbatim_prefix(trimmed) {
+            let rest = &trimmed[8..];
+            let first_sep = rest.find(['\\', '/'])?;
+            let after_server = &rest[first_sep + 1..];
+            let last_rel_sep = after_server.rfind(['\\', '/'])?;
+            return Some(&trimmed[..8 + first_sep + 1 + last_rel_sep]);
+        }
+
+        let clean = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+        if let Some(rest) = clean.strip_prefix(r"\\") {
+            let first_sep = rest.find(['\\', '/'])?;
+            let after_server = &rest[first_sep + 1..];
+            let last_rel_sep = after_server.rfind(['\\', '/'])?;
+            return Some(&clean[..2 + first_sep + 1 + last_rel_sep]);
+        }
+
+        if clean.is_empty() {
             return None;
         }
-        if trimmed.len() == 2
-            && trimmed.as_bytes()[0].is_ascii_alphabetic()
-            && trimmed.as_bytes()[1] == b':'
+        if clean.len() == 2
+            && clean.as_bytes()[0].is_ascii_alphabetic()
+            && clean.as_bytes()[1] == b':'
         {
             return None;
         }
-        match trimmed.rfind(['\\', '/']) {
-            Some(0) => Some(&trimmed[..1]),
+        match clean.rfind(['\\', '/']) {
+            Some(0) => Some(&clean[..1]),
             Some(idx) => {
                 if idx == 2
-                    && trimmed.as_bytes()[0].is_ascii_alphabetic()
-                    && trimmed.as_bytes()[1] == b':'
+                    && clean.as_bytes()[0].is_ascii_alphabetic()
+                    && clean.as_bytes()[1] == b':'
                 {
-                    Some(&trimmed[..3])
+                    Some(&clean[..3])
                 } else {
-                    Some(&trimmed[..idx])
+                    Some(&clean[..idx])
                 }
             }
             None => None,
@@ -2184,14 +2244,17 @@ impl WindowsRuntime {
 
     pub fn is_shared_system_dir(dir: &Path) -> bool {
         let dir_str = dir.to_string_lossy().to_lowercase();
-        let clean = dir_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&dir_str)
-            .replace('/', "\\");
+        let clean = Self::strip_windows_extended_prefix(&dir_str).replace('/', "\\");
         let trimmed = clean.trim_end_matches('\\');
 
-        if trimmed.len() <= 2 && trimmed.ends_with(':') {
+        if trimmed.is_empty() || (trimmed.len() <= 2 && trimmed.ends_with(':')) {
             return true;
+        }
+
+        if let Some(unc_rest) = trimmed.strip_prefix(r"\\") {
+            if unc_rest.matches('\\').count() <= 1 {
+                return true;
+            }
         }
 
         trimmed.ends_with(r"\program files")
@@ -2210,8 +2273,12 @@ impl WindowsRuntime {
 
     pub fn get_application_root_dir(exe_path: &Path) -> Option<PathBuf> {
         let clean = exe_path.to_string_lossy();
-        let clean_str = clean.strip_prefix(r"\\?\").unwrap_or(&clean);
-        let parent = Self::windows_parent(clean_str)?;
+        let clean_str: Cow<'_, str> = if Self::is_unc_verbatim_prefix(&clean) {
+            Cow::Borrowed(clean.as_ref())
+        } else {
+            Cow::Borrowed(clean.strip_prefix(r"\\?\").unwrap_or(&clean))
+        };
+        let parent = Self::windows_parent(&clean_str)?;
 
         if Self::is_shared_system_dir(Path::new(parent)) {
             return None;
@@ -2238,10 +2305,7 @@ impl WindowsRuntime {
 
     pub fn is_path_matching_provider(path: &Path, provider: &ProviderDefinition) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
-        let clean = path_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&path_str)
-            .replace('/', "\\");
+        let clean = Self::strip_windows_extended_prefix(&path_str).replace('/', "\\");
         let parent = Self::windows_parent(&clean)
             .map(|p| p.to_lowercase())
             .unwrap_or_default();
@@ -2273,15 +2337,9 @@ impl WindowsRuntime {
 
     pub fn is_path_in_directory(path: &Path, dir: &Path) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
-        let clean_path = path_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&path_str)
-            .replace('/', "\\");
+        let clean_path = Self::strip_windows_extended_prefix(&path_str).replace('/', "\\");
         let dir_str = dir.to_string_lossy().to_lowercase();
-        let mut clean_dir = dir_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&dir_str)
-            .replace('/', "\\");
+        let mut clean_dir = Self::strip_windows_extended_prefix(&dir_str).replace('/', "\\");
         if !clean_dir.ends_with('\\') {
             clean_dir.push('\\');
         }
@@ -2926,9 +2984,8 @@ impl RuntimePlatform for WindowsRuntime {
                     process.pid, e
                 ))
             })?;
-        let image_path = raw_image_path
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&raw_image_path);
+        let image_path_cow = Self::strip_windows_extended_prefix(&raw_image_path);
+        let image_path = image_path_cow.as_ref();
         let img_p = Path::new(image_path);
         let img_file_name = Self::windows_file_name(image_path).map(|s| s.to_lowercase());
 
@@ -2948,7 +3005,8 @@ impl RuntimePlatform for WindowsRuntime {
 
         // Check against recorded executable path
         if let Some(rec) = &process.executable_path {
-            let rec_clean = rec.strip_prefix(r"\\?\").unwrap_or(rec);
+            let rec_clean_cow = Self::strip_windows_extended_prefix(rec);
+            let rec_clean = rec_clean_cow.as_ref();
             let is_shim = Self::windows_file_name(rec_clean)
                 .map(Self::is_launcher_shim_name)
                 .unwrap_or(false);
@@ -3018,7 +3076,8 @@ impl RuntimePlatform for WindowsRuntime {
         // If recorded executable path exists, verify that image is not from an unrelated directory
         if matched {
             if let Some(rec) = &process.executable_path {
-                let rec_clean = rec.strip_prefix(r"\\?\").unwrap_or(rec);
+                let rec_clean_cow = Self::strip_windows_extended_prefix(rec);
+                let rec_clean = rec_clean_cow.as_ref();
                 let is_shim = Self::windows_file_name(rec_clean)
                     .map(Self::is_launcher_shim_name)
                     .unwrap_or(false);

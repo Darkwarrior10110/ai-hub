@@ -7890,4 +7890,95 @@ fn test_cross_platform_windows_path_parsing_and_matching() {
         Path::new(r"C:\Program Files\Unrelated\ChatGPT.exe"),
         chatgpt
     ));
+
+    // Extended UNC and standard UNC path parsing
+    assert_eq!(
+        WindowsRuntime::windows_file_name(r"\\?\UNC\server\share\Google\Gemini\Gemini.exe"),
+        Some("Gemini.exe")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_file_name(r"\\server\share\ChatGPT\ChatGPT.exe"),
+        Some("ChatGPT.exe")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_file_name(r"\\?\UNC\server\share"),
+        None
+    );
+    assert_eq!(WindowsRuntime::windows_file_name(r"\\server\share"), None);
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"\\?\UNC\server\share\Google\Gemini\Gemini.exe"),
+        Some(r"\\?\UNC\server\share\Google\Gemini")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"\\server\share\ChatGPT\ChatGPT.exe"),
+        Some(r"\\server\share\ChatGPT")
+    );
+    assert_eq!(
+        WindowsRuntime::windows_parent(r"\\?\UNC\server\share"),
+        None
+    );
+    assert_eq!(WindowsRuntime::windows_parent(r"\\server\share"), None);
+    assert_eq!(
+        WindowsRuntime::get_application_root_dir(Path::new(
+            r"\\?\UNC\server\share\Google\Gemini\app-1.19.0\Gemini.exe"
+        ))
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string()),
+        Some(r"\\?\UNC\server\share\Google\Gemini".to_string())
+    );
+    assert_eq!(
+        WindowsRuntime::get_application_root_dir(Path::new(r"\\?\UNC\server\share\Gemini.exe")),
+        None
+    );
+    assert_eq!(
+        WindowsRuntime::get_application_root_dir(Path::new(r"\\server\share\Gemini.exe")),
+        None
+    );
+    assert!(WindowsRuntime::is_path_in_directory(
+        Path::new(r"\\?\UNC\server\share\ChatGPT\ChatGPT.exe"),
+        Path::new(r"\\server\share\ChatGPT")
+    ));
+}
+
+#[test]
+fn test_deterministic_windows_directory_scan_discovery() {
+    use crate::runtime::windows::OsWindowsLauncher;
+
+    let registry = ProviderRegistry::new();
+    let providers = registry.list();
+
+    let temp_root = TempTestDir::new("cross_platform_dir_scan");
+    let claude_dir = temp_root.path().join("Anthropic").join("Claude");
+    let chatgpt_dir = temp_root.path().join("OpenAI").join("ChatGPT");
+    let gemini_dir = temp_root.path().join("Google").join("Gemini");
+    std::fs::create_dir_all(&claude_dir).expect("create mock Claude dir");
+    std::fs::create_dir_all(&chatgpt_dir).expect("create mock ChatGPT dir");
+    std::fs::create_dir_all(&gemini_dir).expect("create mock Gemini dir");
+    std::fs::write(claude_dir.join("Claude.exe"), b"MZ").expect("write mock Claude.exe");
+    std::fs::write(chatgpt_dir.join("ChatGPT.exe"), b"MZ").expect("write mock ChatGPT.exe");
+    std::fs::write(gemini_dir.join("GeminiAppLauncher.exe"), b"MZ")
+        .expect("write mock GeminiAppLauncher.exe");
+
+    let results = OsWindowsLauncher::scan_directories(
+        &providers,
+        &[temp_root.path().to_path_buf(), claude_dir],
+        &[],
+        false,
+    );
+
+    for pid in [ProviderId::Claude, ProviderId::ChatGPT, ProviderId::Gemini] {
+        let res = results
+            .iter()
+            .find(|r| r.provider_id == pid)
+            .expect("Provider entry must exist");
+        assert_eq!(res.status, DiscoveryStatus::Confirmed);
+        assert!(res.executable_path.is_some());
+    }
+    for pid in [ProviderId::Kimi, ProviderId::Grok, ProviderId::Perplexity] {
+        let res = results
+            .iter()
+            .find(|r| r.provider_id == pid)
+            .expect("Provider entry must exist");
+        assert_eq!(res.status, DiscoveryStatus::NotInstalled);
+    }
 }
