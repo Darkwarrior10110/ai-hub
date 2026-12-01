@@ -327,7 +327,10 @@ impl OsWindowsLauncher {
                             }
 
                             if let Some(exe_path) = resolved_exe {
-                                if WindowsRuntime::is_path_matching_provider(Path::new(&exe_path), provider) {
+                                if WindowsRuntime::is_path_matching_provider(
+                                    Path::new(&exe_path),
+                                    provider,
+                                ) {
                                     results.push(ProviderDiscoveryResult {
                                         provider_id: provider.id,
                                         status: DiscoveryStatus::Confirmed,
@@ -1361,7 +1364,10 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                             }
                             let candidate_path = Path::new(trimmed).join(candidate);
                             if candidate_path.is_file() {
-                                if !WindowsRuntime::is_path_matching_provider(&candidate_path, provider) {
+                                if !WindowsRuntime::is_path_matching_provider(
+                                    &candidate_path,
+                                    provider,
+                                ) {
                                     continue;
                                 }
                                 matched_exe_path =
@@ -1577,7 +1583,8 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
             }
 
             if !root_descendants.is_empty() {
-                root_descendants.sort_by_key(|&p| self.get_process_creation_time(p).unwrap_or(u64::MAX));
+                root_descendants
+                    .sort_by_key(|&p| self.get_process_creation_time(p).unwrap_or(u64::MAX));
                 return Ok(Some(root_descendants[0]));
             }
 
@@ -1801,7 +1808,9 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                             .map(|s| s.to_string_lossy().to_lowercase())
                             .unwrap_or_default();
                         if WindowsRuntime::is_launcher_shim_name(&p_name)
-                            || clean_parent.to_lowercase().contains(r"\microsoft\windowsapps\")
+                            || clean_parent
+                                .to_lowercase()
+                                .contains(r"\microsoft\windowsapps\")
                         {
                             current_parents.push(ppid);
                             if !descendant_pids.contains(&ppid) {
@@ -1997,9 +2006,11 @@ impl WindowsProcessLauncher for OsWindowsLauncher {
                     .map(|p| p.to_lowercase().contains("kimi"))
                     .unwrap_or(false);
             if is_kimi {
-                if let Some(daemon_pid) =
-                    WindowsRuntime::discover_kimi_webbridge_daemon(self, main_pid, main_creation_ticks)
-                {
+                if let Some(daemon_pid) = WindowsRuntime::discover_kimi_webbridge_daemon(
+                    self,
+                    main_pid,
+                    main_creation_ticks,
+                ) {
                     if !verified_fleet.contains(&daemon_pid) {
                         verified_fleet.push(daemon_pid);
                     }
@@ -2180,9 +2191,15 @@ impl WindowsRuntime {
 
     pub fn is_path_in_directory(path: &Path, dir: &Path) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
-        let clean_path = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str).replace('/', "\\");
+        let clean_path = path_str
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&path_str)
+            .replace('/', "\\");
         let dir_str = dir.to_string_lossy().to_lowercase();
-        let mut clean_dir = dir_str.strip_prefix(r"\\?\").unwrap_or(&dir_str).replace('/', "\\");
+        let mut clean_dir = dir_str
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&dir_str)
+            .replace('/', "\\");
         if !clean_dir.ends_with('\\') {
             clean_dir.push('\\');
         }
@@ -2210,7 +2227,12 @@ impl WindowsRuntime {
         main_pid: u32,
         main_creation_ticks: Option<u64>,
     ) -> Option<u32> {
-        Self::discover_kimi_webbridge_daemon_from_path(launcher, main_pid, main_creation_ticks, None)
+        Self::discover_kimi_webbridge_daemon_from_path(
+            launcher,
+            main_pid,
+            main_creation_ticks,
+            None,
+        )
     }
 
     pub fn discover_kimi_webbridge_daemon_from_path(
@@ -2572,7 +2594,8 @@ impl RuntimePlatform for WindowsRuntime {
                         if let Ok(Some(child_pid)) =
                             self.launcher.find_child_process(pid, &candidate_names)
                         {
-                            if let Ok(child_ticks) = self.launcher.get_process_creation_time(child_pid)
+                            if let Ok(child_ticks) =
+                                self.launcher.get_process_creation_time(child_pid)
                             {
                                 // Launch-time association: child must have been created around or after parent
                                 let valid_association = if let Some(parent_ticks) = creation_ticks {
@@ -2582,7 +2605,8 @@ impl RuntimePlatform for WindowsRuntime {
                                 };
 
                                 if valid_association {
-                                    if let Ok(img) = self.launcher.get_process_image_path(child_pid) {
+                                    if let Ok(img) = self.launcher.get_process_image_path(child_pid)
+                                    {
                                         let clean =
                                             img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
                                         let child_name = Path::new(&clean)
@@ -2620,8 +2644,10 @@ impl RuntimePlatform for WindowsRuntime {
                                         .unwrap_or_else(|| clean.clone());
                                     if !Self::is_launcher_shim_name(&m_name) {
                                         final_pid = existing_pid;
-                                        final_ticks =
-                                            self.launcher.get_process_creation_time(existing_pid).ok();
+                                        final_ticks = self
+                                            .launcher
+                                            .get_process_creation_time(existing_pid)
+                                            .ok();
                                         final_proc_name = m_name;
                                         final_exe_path = Some(clean);
                                         break;
@@ -2680,7 +2706,9 @@ impl RuntimePlatform for WindowsRuntime {
                             && self.launcher.is_running(main_pid, None)
                             && !self.launcher.is_helper_process(main_pid)
                         {
-                            if let Ok(main_ticks) = self.launcher.get_process_creation_time(main_pid) {
+                            if let Ok(main_ticks) =
+                                self.launcher.get_process_creation_time(main_pid)
+                            {
                                 let valid_association = if let Some(parent_ticks) = creation_ticks {
                                     main_ticks >= parent_ticks.saturating_sub(600_000_000)
                                 } else {
@@ -2688,8 +2716,10 @@ impl RuntimePlatform for WindowsRuntime {
                                 };
 
                                 if valid_association {
-                                    if let Ok(img) = self.launcher.get_process_image_path(main_pid) {
-                                        let clean = img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
+                                    if let Ok(img) = self.launcher.get_process_image_path(main_pid)
+                                    {
+                                        let clean =
+                                            img.strip_prefix(r"\\?\").unwrap_or(&img).to_string();
                                         let m_name = Path::new(&clean)
                                             .file_name()
                                             .map(|s| s.to_string_lossy().to_string())
@@ -2814,12 +2844,15 @@ impl RuntimePlatform for WindowsRuntime {
         }
 
         // Validate image path matches provider definition
-        let raw_image_path = self.launcher.get_process_image_path(process.pid).map_err(|e| {
-            RuntimeError::ProcessVerificationFailed(format!(
-                "Failed to access process image path for PID {}: {}",
-                process.pid, e
-            ))
-        })?;
+        let raw_image_path = self
+            .launcher
+            .get_process_image_path(process.pid)
+            .map_err(|e| {
+                RuntimeError::ProcessVerificationFailed(format!(
+                    "Failed to access process image path for PID {}: {}",
+                    process.pid, e
+                ))
+            })?;
         let image_path = raw_image_path
             .strip_prefix(r"\\?\")
             .unwrap_or(&raw_image_path);
@@ -2852,12 +2885,21 @@ impl RuntimePlatform for WindowsRuntime {
             if !is_shim {
                 if image_path.eq_ignore_ascii_case(rec_clean) {
                     matched = true;
-                } else if let Some(rec_root) = Self::get_application_root_dir(Path::new(rec_clean)) {
+                } else if let Some(rec_root) = Self::get_application_root_dir(Path::new(rec_clean))
+                {
                     if Self::is_path_in_directory(img_p, &rec_root) {
                         if let Some(name) = &img_file_name {
-                            if provider.candidate_windows_executables.iter().any(|c| c.to_lowercase() == *name)
-                                || provider.main_windows_executables().iter().any(|c| c.to_lowercase() == *name)
-                                || Self::main_candidates_for_provider(provider.id).iter().any(|c| c.to_lowercase() == *name)
+                            if provider
+                                .candidate_windows_executables
+                                .iter()
+                                .any(|c| c.to_lowercase() == *name)
+                                || provider
+                                    .main_windows_executables()
+                                    .iter()
+                                    .any(|c| c.to_lowercase() == *name)
+                                || Self::main_candidates_for_provider(provider.id)
+                                    .iter()
+                                    .any(|c| c.to_lowercase() == *name)
                             {
                                 matched = true;
                             }
@@ -3253,7 +3295,9 @@ impl RuntimePlatform for WindowsRuntime {
             .launcher
             .find_child_process(process.pid, &candidate_names)
         {
-            if self.launcher.is_running(child_pid, None) && !self.launcher.is_helper_process(child_pid) {
+            if self.launcher.is_running(child_pid, None)
+                && !self.launcher.is_helper_process(child_pid)
+            {
                 if let Ok(child_ticks) = self.launcher.get_process_creation_time(child_pid) {
                     // PID reuse safety: child must have been created at or after parent
                     if let Some(parent_ticks) = process.start_time_ticks {
@@ -3286,7 +3330,10 @@ impl RuntimePlatform for WindowsRuntime {
                         ownership: ProcessOwnership::StartedByAIHub,
                     };
 
-                    if self.validate_process(&candidate_identity, provider).unwrap_or(false) {
+                    if self
+                        .validate_process(&candidate_identity, provider)
+                        .unwrap_or(false)
+                    {
                         return Ok(Some(candidate_identity));
                     }
                 }

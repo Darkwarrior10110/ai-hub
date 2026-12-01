@@ -3975,7 +3975,9 @@ fn test_remediation_tampered_hash_mismatch_blocked() {
         Box::new(MockVerifier {
             status: Some(SignatureVerificationResult::UntrustedOrSelfSigned {
                 publisher: Some("AnRkey".to_string()),
-                reason: "File hash mismatch (binary tampered or corrupted): digest mismatch 0x80096010".to_string(),
+                reason:
+                    "File hash mismatch (binary tampered or corrupted): digest mismatch 0x80096010"
+                        .to_string(),
             }),
         }),
         Box::new(MockSpawner::default()),
@@ -3996,9 +3998,7 @@ fn test_remediation_tampered_hash_mismatch_blocked() {
     let outcome = installer.install(&spec, &consent);
     // Tampered/hash-mismatched binary must NEVER be executed, even with explicit consent!
     assert_eq!(outcome.status, InstallStatus::Failed);
-    assert!(outcome
-        .message
-        .contains("Binary integrity check failed"));
+    assert!(outcome.message.contains("Binary integrity check failed"));
 }
 
 #[test]
@@ -4006,21 +4006,39 @@ fn test_remediation_rfc4514_hex_escapes_and_special_chars() {
     use crate::installer::platform::windows::executable::matches_publisher_name;
 
     // RFC 4514 hex escape \20 = space
-    assert!(matches_publisher_name(r#"CN=Google\20LLC, O=Google LLC"#, "Google LLC"));
+    assert!(matches_publisher_name(
+        r#"CN=Google\20LLC, O=Google LLC"#,
+        "Google LLC"
+    ));
     // RFC 4514 hex escape \2C = comma
-    assert!(matches_publisher_name(r#"CN=Anthropic\2C PBC, C=US"#, "Anthropic, PBC"));
+    assert!(matches_publisher_name(
+        r#"CN=Anthropic\2C PBC, C=US"#,
+        "Anthropic, PBC"
+    ));
     // Quoted expected publisher name
-    assert!(matches_publisher_name(r#"CN="Anthropic, PBC", C=US"#, r#""Anthropic, PBC""#));
+    assert!(matches_publisher_name(
+        r#"CN="Anthropic, PBC", C=US"#,
+        r#""Anthropic, PBC""#
+    ));
     // Escaped spaces at beginning/end
     assert!(matches_publisher_name(r#"CN=\ Google LLC\ "#, "Google LLC"));
     // Escaped < and >
-    assert!(matches_publisher_name(r#"CN=Vendor\<Corp\>"#, "Vendor<Corp>"));
+    assert!(matches_publisher_name(
+        r#"CN=Vendor\<Corp\>"#,
+        "Vendor<Corp>"
+    ));
     // Quoted and escaped quote inside
-    assert!(matches_publisher_name(r#"CN="Google \"Alphabet\" LLC""#, r#"Google "Alphabet" LLC"#));
+    assert!(matches_publisher_name(
+        r#"CN="Google \"Alphabet\" LLC""#,
+        r#"Google "Alphabet" LLC"#
+    ));
     // Case insensitivity
     assert!(matches_publisher_name(r#"CN=google llc"#, "GOOGLE LLC"));
     // Substring mismatch rejection
-    assert!(!matches_publisher_name(r#"CN=Google LLC Evil, C=US"#, "Google LLC"));
+    assert!(!matches_publisher_name(
+        r#"CN=Google LLC Evil, C=US"#,
+        "Google LLC"
+    ));
 }
 
 #[test]
@@ -4032,7 +4050,9 @@ fn test_remediation_multicast_and_reserved_ips_blocked() {
     // IPv6 Multicast (ff00::/8)
     assert!(SecurityValidator::validate_url_against_hosts("https://[ff02::1]/", &["*"]).is_err());
     // IPv6 Documentation (2001:db8::/32)
-    assert!(SecurityValidator::validate_url_against_hosts("https://[2001:db8::1]/", &["*"]).is_err());
+    assert!(
+        SecurityValidator::validate_url_against_hosts("https://[2001:db8::1]/", &["*"]).is_err()
+    );
 }
 
 #[test]

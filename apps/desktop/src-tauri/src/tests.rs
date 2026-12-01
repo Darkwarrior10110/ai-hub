@@ -2895,7 +2895,12 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
     }
 
     fn get_process_image_path(&self, pid: u32) -> Result<String, RuntimeError> {
-        if self.inaccessible_metadata_pids.lock().unwrap().contains(&pid) {
+        if self
+            .inaccessible_metadata_pids
+            .lock()
+            .unwrap()
+            .contains(&pid)
+        {
             return Err(RuntimeError::ProcessVerificationFailed(format!(
                 "Access is denied querying image path for PID {}",
                 pid
@@ -2921,7 +2926,12 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
     }
 
     fn terminate_process(&self, pid: u32) -> Result<(), RuntimeError> {
-        if self.refuse_terminate_for_pids.lock().unwrap().contains(&pid) {
+        if self
+            .refuse_terminate_for_pids
+            .lock()
+            .unwrap()
+            .contains(&pid)
+        {
             return Err(RuntimeError::ShutdownFailed(format!(
                 "Unable to open process PID {pid} with PROCESS_TERMINATE rights (Windows error 5)"
             )));
@@ -2943,9 +2953,11 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
     }
 
     fn cache_process_image_path(&self, pid: u32, path: &str) {
-        self.image_paths.lock().unwrap().insert(pid, path.to_string());
+        self.image_paths
+            .lock()
+            .unwrap()
+            .insert(pid, path.to_string());
     }
-
 
     fn find_process_fleet(
         &self,
@@ -2968,13 +2980,18 @@ impl WindowsProcessLauncher for MockWindowsProcessLauncher {
         let main_img_opt = self.image_paths.lock().unwrap().get(&main_pid).cloned();
         if let Some(main_img) = main_img_opt {
             let clean = main_img.strip_prefix(r"\\?\").unwrap_or(&main_img);
-            if let Some(app_root) = WindowsRuntime::get_application_root_dir(std::path::Path::new(clean)) {
+            if let Some(app_root) =
+                WindowsRuntime::get_application_root_dir(std::path::Path::new(clean))
+            {
                 let images = self.image_paths.lock().unwrap().clone();
                 let running = self.running_pids.lock().unwrap().clone();
                 for (pid, img) in images {
                     if pid != main_pid && running.contains(&pid) && !fleet.contains(&pid) {
                         let clean_child = img.strip_prefix(r"\\?\").unwrap_or(&img);
-                        if WindowsRuntime::is_path_in_directory(std::path::Path::new(clean_child), &app_root) {
+                        if WindowsRuntime::is_path_in_directory(
+                            std::path::Path::new(clean_child),
+                            &app_root,
+                        ) {
                             fleet.push(pid);
                         }
                     }
@@ -3783,7 +3800,10 @@ fn test_bug_c_host_chatgpt_and_gemini_discovery() {
     let launcher = OsWindowsLauncher::new();
     let results = launcher.scan_installed_applications(&registry.list());
     for r in &results {
-        println!("FOUND: {:?} -> status={:?} path={:?}", r.provider_id, r.status, r.executable_path);
+        println!(
+            "FOUND: {:?} -> status={:?} path={:?}",
+            r.provider_id, r.status, r.executable_path
+        );
     }
 
     let chatgpt = results
@@ -5920,7 +5940,6 @@ fn test_phase3_4_unknown_identity_prevents_force_termination() {
     assert!(!mock.terminated_pids.lock().unwrap().contains(&19100));
 }
 
-
 #[test]
 fn test_gemini_bootstrap_and_main_executables_separation() {
     let registry = ProviderRegistry::new();
@@ -5930,15 +5949,21 @@ fn test_gemini_bootstrap_and_main_executables_separation() {
         "Gemini candidate_windows_executables must include GeminiAppLauncher.exe for discovery and launching"
     );
     assert!(
-        gemini.candidate_windows_executables.contains(&"Gemini.exe".to_string()),
+        gemini
+            .candidate_windows_executables
+            .contains(&"Gemini.exe".to_string()),
         "Gemini candidate_windows_executables must include Gemini.exe"
     );
     assert!(
-        gemini.main_windows_executables().contains(&"GeminiAppLauncher.exe".to_string()),
+        gemini
+            .main_windows_executables()
+            .contains(&"GeminiAppLauncher.exe".to_string()),
         "Gemini main_windows_executables must include GeminiAppLauncher.exe"
     );
     assert!(
-        gemini.main_windows_executables().contains(&"Gemini.exe".to_string()),
+        gemini
+            .main_windows_executables()
+            .contains(&"Gemini.exe".to_string()),
         "Gemini main_windows_executables must include Gemini.exe"
     );
 }
@@ -5996,7 +6021,10 @@ fn test_phase3_4_gemini_exits_while_launcher_remains() {
     );
     assert!(stopped.process.is_none());
     assert!(stopped.error_message.is_none());
-    let diag = stopped.shutdown_diagnostics.as_ref().expect("completed shutdown diagnostics");
+    let diag = stopped
+        .shutdown_diagnostics
+        .as_ref()
+        .expect("completed shutdown diagnostics");
     assert_eq!(diag.shutdown_stage, "completed");
     assert_eq!(diag.remaining_process_count, 0);
     assert!(!diag.main_alive);
@@ -6192,9 +6220,18 @@ fn test_phase3_4_gemini_unrelated_same_name_process_exists() {
     // Unrelated process PID 3000 must NOT be signaled or terminated
     let close_msgs = mock.close_messages.lock().unwrap();
     let term_pids = mock.terminated_pids.lock().unwrap();
-    assert!(!close_msgs.contains(&3000), "PID 3000 must not receive WM_CLOSE");
-    assert!(!term_pids.contains(&3000), "PID 3000 must not be terminated merely because its filename contains Gemini");
-    assert!(mock.running_pids.lock().unwrap().contains(&3000), "PID 3000 must remain running");
+    assert!(
+        !close_msgs.contains(&3000),
+        "PID 3000 must not receive WM_CLOSE"
+    );
+    assert!(
+        !term_pids.contains(&3000),
+        "PID 3000 must not be terminated merely because its filename contains Gemini"
+    );
+    assert!(
+        mock.running_pids.lock().unwrap().contains(&3000),
+        "PID 3000 must remain running"
+    );
 
     // Also verify: An unmanaged pre-existing Gemini.exe process (PID 4000) rejects unauthorized termination
     mock.running_pids.lock().unwrap().insert(4000);
@@ -6204,9 +6241,9 @@ fn test_phase3_4_gemini_unrelated_same_name_process_exists() {
         "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\Gemini.exe".to_string(),
     );
     let _ = manager.reconcile_provider_states().unwrap();
-    let stop_unmanaged_err = manager
-        .stop_provider(ProviderId::Gemini)
-        .expect_err("Unmanaged process must reject termination without explicit user authorization");
+    let stop_unmanaged_err = manager.stop_provider(ProviderId::Gemini).expect_err(
+        "Unmanaged process must reject termination without explicit user authorization",
+    );
     assert!(matches!(
         stop_unmanaged_err,
         RuntimeError::ProcessOwnershipUnknown(_)
@@ -6466,7 +6503,10 @@ fn test_phase3_4_gemini_stop_process_terminates_owned_launcher() {
     };
 
     let res = runtime.stop_process(&shim_proc, 1, true);
-    assert!(res.is_ok(), "stop_process must terminate owned launcher PID 1000");
+    assert!(
+        res.is_ok(),
+        "stop_process must terminate owned launcher PID 1000"
+    );
     let term_pids = mock.terminated_pids.lock().unwrap();
     assert!(
         term_pids.contains(&1000) || !mock.running_pids.lock().unwrap().contains(&1000),
@@ -6537,10 +6577,10 @@ fn test_unrelated_process_with_matching_name_rejected_by_directory_root() {
     mock.running_pids.lock().unwrap().insert(2000);
 
     // Process with name Gemini.exe in completely unrelated folder
-    mock.image_paths.lock().unwrap().insert(
-        5000,
-        "C:\\Unrelated\\OtherApp\\Gemini.exe".to_string(),
-    );
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(5000, "C:\\Unrelated\\OtherApp\\Gemini.exe".to_string());
     mock.creation_times.lock().unwrap().insert(5000, 2100);
     mock.running_pids.lock().unwrap().insert(5000);
 
@@ -6676,7 +6716,10 @@ fn test_partial_shutdown_and_failed_termination_records_error_and_diagnostics() 
     }
 
     let err = manager.stop_provider(ProviderId::Gemini);
-    assert!(err.is_err(), "Must report error when companion remains alive");
+    assert!(
+        err.is_err(),
+        "Must report error when companion remains alive"
+    );
 
     let apps = manager.managed_apps.read().unwrap();
     let managed = apps.get(&ProviderId::Gemini).unwrap();
@@ -6767,7 +6810,10 @@ fn test_windows_runtime_stop_process_fleet_persists_when_main_exits_immediately(
 
     // When allow_force is true, companion daemon is force-terminated when it ignores close
     let res = runtime.stop_process(&proc, 1, true);
-    assert!(res.is_ok(), "Stop process should succeed when force-escalation is permitted");
+    assert!(
+        res.is_ok(),
+        "Stop process should succeed when force-escalation is permitted"
+    );
     assert!(
         mock.terminated_pids.lock().unwrap().contains(&1000),
         "Companion PID 1000 must be force-terminated"
@@ -6778,10 +6824,10 @@ fn test_windows_runtime_stop_process_fleet_persists_when_main_exits_immediately(
 fn test_find_running_process_rejects_unrelated_process_with_matching_name() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(7777, true, 5000));
     // Unrelated Gemini.exe running in a different folder
-    mock.image_paths.lock().unwrap().insert(
-        7777,
-        "C:\\UnrelatedVendor\\Gemini.exe".to_string(),
-    );
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(7777, "C:\\UnrelatedVendor\\Gemini.exe".to_string());
     mock.creation_times.lock().unwrap().insert(7777, 5000);
     mock.running_pids.lock().unwrap().insert(7777);
 
@@ -6800,10 +6846,10 @@ fn test_find_running_process_rejects_unrelated_process_with_matching_name() {
 fn test_pid_reuse_with_surviving_companion_daemon_escalates_and_terminates() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(2000, true, 2000));
     // Main process was PID 2000, but is now PID reused by an unrelated process with different ticks
-    mock.image_paths.lock().unwrap().insert(
-        2000,
-        "C:\\Windows\\System32\\notepad.exe".to_string(),
-    );
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(2000, "C:\\Windows\\System32\\notepad.exe".to_string());
     mock.creation_times.lock().unwrap().insert(2000, 9999); // different ticks!
     mock.running_pids.lock().unwrap().insert(2000);
 
@@ -6874,17 +6920,29 @@ fn test_live_windows_controlled_disposable_process_lifecycle() {
 
     // 2. Query process state
     let is_running = launcher.is_running(pid, None);
-    assert!(is_running, "Spawned disposable process should be reported as running");
+    assert!(
+        is_running,
+        "Spawned disposable process should be reported as running"
+    );
 
     let creation_time = launcher.get_process_creation_time(pid);
-    assert!(creation_time.is_ok(), "Process creation time must be retrievable");
+    assert!(
+        creation_time.is_ok(),
+        "Process creation time must be retrievable"
+    );
     let ticks = creation_time.unwrap();
-    assert!(ticks > 0, "Process creation ticks must be greater than zero");
+    assert!(
+        ticks > 0,
+        "Process creation ticks must be greater than zero"
+    );
 
     let image_path = launcher.get_process_image_path(pid);
     assert!(image_path.is_ok(), "Process image path must be retrievable");
     let path_str = image_path.unwrap().to_lowercase();
-    assert!(path_str.contains("cmd.exe"), "Image path should resolve to cmd.exe");
+    assert!(
+        path_str.contains("cmd.exe"),
+        "Image path should resolve to cmd.exe"
+    );
 
     // 3. Verify self-protection logic
     let current_pid = std::process::id();
@@ -6892,21 +6950,31 @@ fn test_live_windows_controlled_disposable_process_lifecycle() {
 
     // 4. Controlled termination of disposable process
     let term_res = launcher.terminate_process(pid);
-    assert!(term_res.is_ok(), "Controlled termination of disposable process must succeed");
+    assert!(
+        term_res.is_ok(),
+        "Controlled termination of disposable process must succeed"
+    );
 
     // Allow kernel to reap process
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     // Verify it is no longer running
     let still_running = launcher.is_running(pid, Some(ticks));
-    assert!(!still_running, "Disposable process must be verified terminated");
+    assert!(
+        !still_running,
+        "Disposable process must be verified terminated"
+    );
 }
 
 #[test]
 fn test_scenario_2_claude_close_to_tray_mandatory_force_termination() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(25000, true, 2000));
-    let claude_exe = "C:\\Program Files\\WindowsApps\\AnthropicPBC.Claude_0.9.1_x64__7cgc1nefm1m10\\Claude.exe";
-    mock.image_paths.lock().unwrap().insert(25000, claude_exe.to_string());
+    let claude_exe =
+        "C:\\Program Files\\WindowsApps\\AnthropicPBC.Claude_0.9.1_x64__7cgc1nefm1m10\\Claude.exe";
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(25000, claude_exe.to_string());
     mock.add_helper(25000, 25005, 2100, claude_exe);
 
     // Both Claude main and renderer/helper intercept WM_CLOSE and stay alive (Electron hide-to-tray)
@@ -6935,12 +7003,21 @@ fn test_scenario_2_claude_close_to_tray_mandatory_force_termination() {
     let stopped = manager
         .stop_provider(ProviderId::Claude)
         .expect("mandatory force termination must succeed for Claude");
-    assert_eq!(stopped.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        stopped.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
     assert!(stopped.process.is_none());
 
     let terminated = mock.terminated_pids.lock().unwrap();
-    assert!(terminated.contains(&25000), "Claude main PID 25000 must be force-terminated");
-    assert!(terminated.contains(&25005), "Claude companion PID 25005 must be force-terminated");
+    assert!(
+        terminated.contains(&25000),
+        "Claude main PID 25000 must be force-terminated"
+    );
+    assert!(
+        terminated.contains(&25005),
+        "Claude companion PID 25005 must be force-terminated"
+    );
 
     let diag = stopped.shutdown_diagnostics.expect("diagnostics present");
     assert_eq!(diag.shutdown_stage, "completed");
@@ -6954,7 +7031,10 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
     // Test 1: Stale daemon PID (PID does not exist in OS)
     let mock = Arc::new(MockWindowsProcessLauncher::new(30000, true, 3000));
     let kimi_exe = "C:\\Users\\HP\\AppData\\Local\\Programs\\Kimi\\Kimi.exe";
-    mock.image_paths.lock().unwrap().insert(30000, kimi_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(30000, kimi_exe.to_string());
 
     // Daemon PID 30050 in mock is NOT running
     let temp_dir = std::env::temp_dir();
@@ -6964,7 +7044,12 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
     std::fs::write(&test_pid_file, "30050").unwrap();
 
     // Stale PID 30050 is not in running_pids -> must return None
-    let discovered = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(&*mock, 30000, Some(3000), Some(&test_pid_file));
+    let discovered = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(
+        &*mock,
+        30000,
+        Some(3000),
+        Some(&test_pid_file),
+    );
     assert!(discovered.is_none(), "Stale PID file must return None");
 
     // Test 2: PID reuse / Pre-existing daemon with ticks < parent ticks
@@ -6976,7 +7061,12 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
     // Started at tick 2000, but parent started at 3000 -> started BEFORE parent (reused PID or unrelated daemon)
     mock.creation_times.lock().unwrap().insert(30050, 2000);
 
-    let discovered_reused = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(&*mock, 30000, Some(3000), Some(&test_pid_file));
+    let discovered_reused = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(
+        &*mock,
+        30000,
+        Some(3000),
+        Some(&test_pid_file),
+    );
     assert!(
         discovered_reused.is_none(),
         "Daemon started before parent (PID reuse) must be rejected"
@@ -6984,11 +7074,16 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
 
     // Test 3: PID running but image is NOT kimi-webbridge.exe
     mock.creation_times.lock().unwrap().insert(30050, 3500);
-    mock.image_paths.lock().unwrap().insert(
-        30050,
-        "C:\\Windows\\System32\\svchost.exe".to_string(),
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(30050, "C:\\Windows\\System32\\svchost.exe".to_string());
+    let discovered_wrong_img = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(
+        &*mock,
+        30000,
+        Some(3000),
+        Some(&test_pid_file),
     );
-    let discovered_wrong_img = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(&*mock, 30000, Some(3000), Some(&test_pid_file));
     assert!(
         discovered_wrong_img.is_none(),
         "Daemon with wrong image path must be rejected"
@@ -6999,8 +7094,16 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
         30050,
         "C:\\Users\\HP\\.kimi-webbridge\\bin\\kimi-webbridge.exe".to_string(),
     );
-    let discovered_valid = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(&*mock, 30000, Some(3000), Some(&test_pid_file));
-    assert!(discovered_valid.is_some(), "Valid session daemon must be discovered");
+    let discovered_valid = WindowsRuntime::discover_kimi_webbridge_daemon_from_path(
+        &*mock,
+        30000,
+        Some(3000),
+        Some(&test_pid_file),
+    );
+    assert!(
+        discovered_valid.is_some(),
+        "Valid session daemon must be discovered"
+    );
     let pid = discovered_valid.unwrap();
     assert_eq!(pid, 30050);
 
@@ -7011,12 +7114,22 @@ fn test_scenario_4_and_5_kimi_stale_pid_and_pid_reuse_rejected() {
 fn test_scenario_8_gemini_crashpad_companion_cleanup() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(2000, true, 2000));
     let gemini_exe = "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\Gemini.exe";
-    let crashpad_exe = "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\GeminiCrashpadHandler.exe";
+    let crashpad_exe =
+        "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\app-1.19.0\\GeminiCrashpadHandler.exe";
     let launcher_exe = "C:\\Users\\HP\\AppData\\Local\\Google\\Gemini\\GeminiAppLauncher.exe";
 
-    mock.image_paths.lock().unwrap().insert(2000, gemini_exe.to_string());
-    mock.image_paths.lock().unwrap().insert(2010, crashpad_exe.to_string());
-    mock.image_paths.lock().unwrap().insert(1000, launcher_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(2000, gemini_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(2010, crashpad_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(1000, launcher_exe.to_string());
 
     mock.creation_times.lock().unwrap().insert(2000, 2000);
     mock.creation_times.lock().unwrap().insert(2010, 2010);
@@ -7053,10 +7166,16 @@ fn test_scenario_8_gemini_crashpad_companion_cleanup() {
     let stopped = manager
         .stop_provider(ProviderId::Gemini)
         .expect("stopping Gemini must clean up persistent companions");
-    assert_eq!(stopped.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        stopped.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 
     let terminated = mock.terminated_pids.lock().unwrap();
-    assert!(terminated.contains(&2010), "Crashpad handler PID 2010 must be cleaned up");
+    assert!(
+        terminated.contains(&2010),
+        "Crashpad handler PID 2010 must be cleaned up"
+    );
 }
 
 #[test]
@@ -7064,7 +7183,11 @@ fn test_scenario_19_20_grok_and_perplexity_shutdown() {
     // Grok clean shutdown under mandatory force escalation contract
     let mock_grok = Arc::new(MockWindowsProcessLauncher::new(40000, true, 4000));
     let grok_exe = "C:\\Program Files\\Grok\\Grok.exe";
-    mock_grok.image_paths.lock().unwrap().insert(40000, grok_exe.to_string());
+    mock_grok
+        .image_paths
+        .lock()
+        .unwrap()
+        .insert(40000, grok_exe.to_string());
     let runtime_grok = Box::new(WindowsRuntime::with_launcher(mock_grok.clone()));
     let manager_grok = AppLifecycleManager::new(runtime_grok);
 
@@ -7082,13 +7205,22 @@ fn test_scenario_19_20_grok_and_perplexity_shutdown() {
         });
     }
 
-    let stopped_grok = manager_grok.stop_provider(ProviderId::Grok).expect("Grok stop succeeds");
-    assert_eq!(stopped_grok.lifecycle_state, ApplicationLifecycleState::Installed);
+    let stopped_grok = manager_grok
+        .stop_provider(ProviderId::Grok)
+        .expect("Grok stop succeeds");
+    assert_eq!(
+        stopped_grok.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 
     // Perplexity (Comet) clean shutdown
     let mock_perp = Arc::new(MockWindowsProcessLauncher::new(50000, true, 5000));
     let comet_exe = "C:\\Users\\HP\\AppData\\Local\\Perplexity\\Comet\\Application\\comet.exe";
-    mock_perp.image_paths.lock().unwrap().insert(50000, comet_exe.to_string());
+    mock_perp
+        .image_paths
+        .lock()
+        .unwrap()
+        .insert(50000, comet_exe.to_string());
     let runtime_perp = Box::new(WindowsRuntime::with_launcher(mock_perp.clone()));
     let manager_perp = AppLifecycleManager::new(runtime_perp);
 
@@ -7106,15 +7238,23 @@ fn test_scenario_19_20_grok_and_perplexity_shutdown() {
         });
     }
 
-    let stopped_perp = manager_perp.stop_provider(ProviderId::Perplexity).expect("Perplexity stop succeeds");
-    assert_eq!(stopped_perp.lifecycle_state, ApplicationLifecycleState::Installed);
+    let stopped_perp = manager_perp
+        .stop_provider(ProviderId::Perplexity)
+        .expect("Perplexity stop succeeds");
+    assert_eq!(
+        stopped_perp.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 }
 
 #[test]
 fn test_scenario_1_chatgpt_close_to_tray_mandatory_force_termination() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(21000, true, 2000));
     let chatgpt_exe = "C:\\Program Files\\WindowsApps\\OpenAI.ChatGPT-Desktop_1.2026.190.0_x64__2p2nqsd0c76g0\\app\\ChatGPT Classic.exe";
-    mock.image_paths.lock().unwrap().insert(21000, chatgpt_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(21000, chatgpt_exe.to_string());
     mock.add_helper(21000, 21005, 2100, chatgpt_exe);
     mock.add_helper(21000, 21010, 2200, chatgpt_exe);
 
@@ -7144,13 +7284,25 @@ fn test_scenario_1_chatgpt_close_to_tray_mandatory_force_termination() {
     let stopped = manager
         .stop_provider(ProviderId::ChatGPT)
         .expect("mandatory force termination must succeed for ChatGPT");
-    assert_eq!(stopped.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        stopped.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
     assert!(stopped.process.is_none());
 
     let terminated = mock.terminated_pids.lock().unwrap();
-    assert!(terminated.contains(&21000), "ChatGPT main PID 21000 must be force-terminated");
-    assert!(terminated.contains(&21005), "ChatGPT companion PID 21005 must be force-terminated");
-    assert!(terminated.contains(&21010), "ChatGPT companion PID 21010 must be force-terminated");
+    assert!(
+        terminated.contains(&21000),
+        "ChatGPT main PID 21000 must be force-terminated"
+    );
+    assert!(
+        terminated.contains(&21005),
+        "ChatGPT companion PID 21005 must be force-terminated"
+    );
+    assert!(
+        terminated.contains(&21010),
+        "ChatGPT companion PID 21010 must be force-terminated"
+    );
 
     let diag = stopped.shutdown_diagnostics.expect("diagnostics present");
     assert_eq!(diag.shutdown_stage, "completed");
@@ -7165,15 +7317,24 @@ fn test_scenario_9_perplexity_comet_identity_validation() {
     let genuine_comet = "C:\\Users\\HP\\AppData\\Local\\Perplexity\\Comet\\Application\\comet.exe";
     let fake_comet = "C:\\Tools\\Apache\\comet.exe";
 
-    mock.image_paths.lock().unwrap().insert(51000, genuine_comet.to_string());
-    mock.image_paths.lock().unwrap().insert(52000, fake_comet.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(51000, genuine_comet.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(52000, fake_comet.to_string());
     mock.creation_times.lock().unwrap().insert(51000, 5000);
     mock.creation_times.lock().unwrap().insert(52000, 5000);
     mock.running_pids.lock().unwrap().insert(51000);
     mock.running_pids.lock().unwrap().insert(52000);
 
     let runtime = WindowsRuntime::with_launcher(mock.clone());
-    let provider = ProviderRegistry::new().get(ProviderId::Perplexity).unwrap().clone();
+    let provider = ProviderRegistry::new()
+        .get(ProviderId::Perplexity)
+        .unwrap()
+        .clone();
 
     // Genuine comet inside AppData\Local\Perplexity must be validated
     let genuine_proc = ProcessIdentity {
@@ -7208,7 +7369,10 @@ fn test_scenario_9_perplexity_comet_identity_validation() {
 fn test_scenario_10_access_denied_termination() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(60000, true, 6000));
     let app_exe = "C:\\Program Files\\Grok\\Grok.exe";
-    mock.image_paths.lock().unwrap().insert(60000, app_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(60000, app_exe.to_string());
     mock.set_ignore_close(60000, true);
     // Simulate Windows Error 5 Access Denied on terminate_process
     mock.refuse_terminate_for_pids.lock().unwrap().insert(60000);
@@ -7231,11 +7395,16 @@ fn test_scenario_10_access_denied_termination() {
     }
 
     let stop_res = manager.stop_provider(ProviderId::Grok);
-    assert!(stop_res.is_err(), "Access denied termination must report error");
+    assert!(
+        stop_res.is_err(),
+        "Access denied termination must report error"
+    );
 
     let state = manager.get_provider_state(ProviderId::Grok).unwrap();
     assert_eq!(state.lifecycle_state, ApplicationLifecycleState::Error);
-    let diag = state.shutdown_diagnostics.expect("shutdown diagnostics present");
+    let diag = state
+        .shutdown_diagnostics
+        .expect("shutdown diagnostics present");
     assert_eq!(diag.shutdown_stage, "incomplete");
     assert!(diag.remaining_process_count > 0);
 }
@@ -7245,10 +7414,16 @@ fn test_scenario_11_process_metadata_unavailable() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(65000, true, 6500));
     // PID is running in OS, but get_process_image_path fails due to access denied / metadata unavailable
     mock.running_pids.lock().unwrap().insert(65000);
-    mock.inaccessible_metadata_pids.lock().unwrap().insert(65000);
+    mock.inaccessible_metadata_pids
+        .lock()
+        .unwrap()
+        .insert(65000);
 
     let runtime = WindowsRuntime::with_launcher(mock.clone());
-    let provider = ProviderRegistry::new().get(ProviderId::ChatGPT).unwrap().clone();
+    let provider = ProviderRegistry::new()
+        .get(ProviderId::ChatGPT)
+        .unwrap()
+        .clone();
 
     let proc = ProcessIdentity {
         pid: 65000,
@@ -7260,7 +7435,10 @@ fn test_scenario_11_process_metadata_unavailable() {
     };
 
     let outcome = runtime.validate_process(&proc, &provider);
-    assert!(outcome.is_err(), "Unavailable process metadata must return error rather than false positive");
+    assert!(
+        outcome.is_err(),
+        "Unavailable process metadata must return error rather than false positive"
+    );
 }
 
 #[test]
@@ -7268,23 +7446,32 @@ fn test_scenario_18_resource_saver_enforced_switching() {
     let mock = Arc::new(MockWindowsProcessLauncher::new(70000, true, 7000));
     let grok_exe = "C:\\Program Files\\Grok\\Grok.exe";
     let perp_exe = "C:\\Users\\HP\\AppData\\Local\\Perplexity\\Comet\\Application\\comet.exe";
-    mock.image_paths.lock().unwrap().insert(70000, grok_exe.to_string());
-    mock.image_paths.lock().unwrap().insert(71000, perp_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(70000, grok_exe.to_string());
+    mock.image_paths
+        .lock()
+        .unwrap()
+        .insert(71000, perp_exe.to_string());
     mock.creation_times.lock().unwrap().insert(70000, 7000);
     mock.creation_times.lock().unwrap().insert(71000, 7100);
     mock.running_pids.lock().unwrap().insert(70000);
 
     // Mock Perplexity discovery so detect_application succeeds
-    mock.discovery_results.lock().unwrap().push(ProviderDiscoveryResult {
-        provider_id: ProviderId::Perplexity,
-        status: DiscoveryStatus::Confirmed,
-        match_confidence: crate::domain::discovery::MatchConfidence::Confirmed,
-        source: Some(crate::domain::discovery::ApplicationSource::WindowsApp),
-        matched_package: Some("comet.exe".to_string()),
-        version: Some("1.0.0".to_string()),
-        executable_path: Some(perp_exe.to_string()),
-        details: None,
-    });
+    mock.discovery_results
+        .lock()
+        .unwrap()
+        .push(ProviderDiscoveryResult {
+            provider_id: ProviderId::Perplexity,
+            status: DiscoveryStatus::Confirmed,
+            match_confidence: crate::domain::discovery::MatchConfidence::Confirmed,
+            source: Some(crate::domain::discovery::ApplicationSource::WindowsApp),
+            matched_package: Some("comet.exe".to_string()),
+            version: Some("1.0.0".to_string()),
+            executable_path: Some(perp_exe.to_string()),
+            details: None,
+        });
     mock.spawn_result.lock().unwrap().clone_from(&Ok(71000));
 
     let runtime = Box::new(WindowsRuntime::with_launcher(mock.clone()));
@@ -7315,11 +7502,17 @@ fn test_scenario_18_resource_saver_enforced_switching() {
 
     // Launch Perplexity -> Resource Saver serializes switch: stops Grok then launches Perplexity
     let switch_res = manager.switch_provider(ProviderId::Perplexity);
-    assert!(switch_res.is_ok(), "Resource Saver enforced switch must succeed");
+    assert!(
+        switch_res.is_ok(),
+        "Resource Saver enforced switch must succeed"
+    );
 
     // Verify Grok is stopped
     let grok_state = manager.get_provider_state(ProviderId::Grok).unwrap();
-    assert_eq!(grok_state.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        grok_state.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 }
 
 #[cfg(windows)]
@@ -7330,7 +7523,10 @@ fn test_live_windows_provider_lifecycle() {
     let manager = AppLifecycleManager::new(runtime);
 
     let discovered = manager.discover_all_providers();
-    println!("Discovered providers on host: {:?}", discovered.as_ref().map(|d| &d.results));
+    println!(
+        "Discovered providers on host: {:?}",
+        discovered.as_ref().map(|d| &d.results)
+    );
 
     for provider_id in &[
         ProviderId::ChatGPT,
@@ -7342,24 +7538,39 @@ fn test_live_windows_provider_lifecycle() {
     ] {
         let state = manager.get_provider_state(*provider_id);
         println!("\n=== PROVIDER {:?} ===", provider_id);
-        println!("Initial state: {:?}", state.as_ref().map(|s| s.lifecycle_state));
+        println!(
+            "Initial state: {:?}",
+            state.as_ref().map(|s| s.lifecycle_state)
+        );
 
         match manager.launch_provider(*provider_id) {
             Ok(launch_res) => {
-                println!("Launch result: pid={:?}, status={:?}", launch_res.process.as_ref().map(|p| p.pid), launch_res.status);
+                println!(
+                    "Launch result: pid={:?}, status={:?}",
+                    launch_res.process.as_ref().map(|p| p.pid),
+                    launch_res.status
+                );
                 // Allow GUI and fleet processes to spawn
                 std::thread::sleep(std::time::Duration::from_millis(3000));
 
                 let running_state = manager.get_provider_state(*provider_id).unwrap();
                 println!("Running state: process={:?}", running_state.process);
                 if let Some(ref p) = running_state.process {
-                    println!("BEFORE STOP: main_pid={}, path={:?}, ownership={:?}", p.pid, p.executable_path, p.ownership);
+                    println!(
+                        "BEFORE STOP: main_pid={}, path={:?}, ownership={:?}",
+                        p.pid, p.executable_path, p.ownership
+                    );
                     if p.ownership == ProcessOwnership::DiscoveredUnmanaged {
                         println!("Process is pre-existing unmanaged. Verifying rejection without authorization...");
                         let unauth_stop = manager.stop_provider(*provider_id);
-                        assert!(matches!(unauth_stop, Err(RuntimeError::ProcessOwnershipUnknown(_))), "Must reject unmanaged stop");
+                        assert!(
+                            matches!(unauth_stop, Err(RuntimeError::ProcessOwnershipUnknown(_))),
+                            "Must reject unmanaged stop"
+                        );
                         println!("Correctly rejected unmanaged termination. Now granting user authorization...");
-                        manager.authorize_pre_existing(*provider_id).expect("authorization must succeed");
+                        manager
+                            .authorize_pre_existing(*provider_id)
+                            .expect("authorization must succeed");
                     }
                 }
 
@@ -7370,10 +7581,19 @@ fn test_live_windows_provider_lifecycle() {
                 assert!(stop_res.is_ok(), "Stop for {:?} must succeed", provider_id);
 
                 let stopped_state = manager.get_provider_state(*provider_id).unwrap();
-                println!("AFTER STOP diagnostics: {:?}", stopped_state.shutdown_diagnostics);
-                assert_eq!(stopped_state.lifecycle_state, ApplicationLifecycleState::Installed);
+                println!(
+                    "AFTER STOP diagnostics: {:?}",
+                    stopped_state.shutdown_diagnostics
+                );
+                assert_eq!(
+                    stopped_state.lifecycle_state,
+                    ApplicationLifecycleState::Installed
+                );
                 assert!(stopped_state.process.is_none());
-                println!("SUCCESS: Provider {:?} cleanly verified and transitioned to Installed", provider_id);
+                println!(
+                    "SUCCESS: Provider {:?} cleanly verified and transitioned to Installed",
+                    provider_id
+                );
             }
             Err(e) => {
                 println!("Skipping {:?}: could not launch ({:?})", provider_id, e);
@@ -7390,7 +7610,13 @@ fn test_check_real_host_states() {
     let states = manager.reconcile_provider_states().unwrap();
     println!("\n=== CURRENT REAL HOST STATES ===");
     for (pid, app) in states {
-        println!("{}: state={:?}, process={:?}, error={:?}", pid.as_str(), app.lifecycle_state, app.process, app.error_message);
+        println!(
+            "{}: state={:?}, process={:?}, error={:?}",
+            pid.as_str(),
+            app.lifecycle_state,
+            app.process,
+            app.error_message
+        );
     }
 }
 
@@ -7412,12 +7638,19 @@ fn test_live_switch_kimi_chatgpt_claude() {
     println!("\n--- Step 2: Switch to ChatGPT ---");
     let chatgpt_res = manager.switch_provider(ProviderId::ChatGPT);
     println!("Switch to ChatGPT: {:?}", chatgpt_res);
-    assert!(chatgpt_res.is_ok(), "Switch to ChatGPT failed: {:?}", chatgpt_res.err());
+    assert!(
+        chatgpt_res.is_ok(),
+        "Switch to ChatGPT failed: {:?}",
+        chatgpt_res.err()
+    );
     std::thread::sleep(std::time::Duration::from_millis(3000));
 
     let kimi_state_after = manager.get_provider_state(ProviderId::Kimi).unwrap();
     println!("Kimi after switch: {:?}", kimi_state_after);
-    assert_eq!(kimi_state_after.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        kimi_state_after.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 
     let chatgpt_state = manager.get_provider_state(ProviderId::ChatGPT).unwrap();
     println!("ChatGPT running state: {:?}", chatgpt_state);
@@ -7425,12 +7658,19 @@ fn test_live_switch_kimi_chatgpt_claude() {
     println!("\n--- Step 3: Switch to Claude ---");
     let claude_res = manager.switch_provider(ProviderId::Claude);
     println!("Switch to Claude: {:?}", claude_res);
-    assert!(claude_res.is_ok(), "Switch to Claude failed: {:?}", claude_res.err());
+    assert!(
+        claude_res.is_ok(),
+        "Switch to Claude failed: {:?}",
+        claude_res.err()
+    );
     std::thread::sleep(std::time::Duration::from_millis(3000));
 
     let chatgpt_state_after = manager.get_provider_state(ProviderId::ChatGPT).unwrap();
     println!("ChatGPT after switch: {:?}", chatgpt_state_after);
-    assert_eq!(chatgpt_state_after.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        chatgpt_state_after.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 
     let claude_state = manager.get_provider_state(ProviderId::Claude).unwrap();
     println!("Claude running state: {:?}", claude_state);
@@ -7438,9 +7678,16 @@ fn test_live_switch_kimi_chatgpt_claude() {
     println!("\n--- Step 4: Stop Claude ---");
     let stop_claude = manager.stop_provider(ProviderId::Claude);
     println!("Stop Claude: {:?}", stop_claude);
-    assert!(stop_claude.is_ok(), "Stop Claude failed: {:?}", stop_claude.err());
+    assert!(
+        stop_claude.is_ok(),
+        "Stop Claude failed: {:?}",
+        stop_claude.err()
+    );
 
     let claude_state_after = manager.get_provider_state(ProviderId::Claude).unwrap();
     println!("Claude after stop: {:?}", claude_state_after);
-    assert_eq!(claude_state_after.lifecycle_state, ApplicationLifecycleState::Installed);
+    assert_eq!(
+        claude_state_after.lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
 }

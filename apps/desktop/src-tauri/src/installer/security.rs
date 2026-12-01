@@ -315,7 +315,13 @@ impl SecurityValidator {
                     let is_link_local = (segments[0] & 0xffc0) == 0xfe80;
                     let is_multicast = ip.is_multicast();
                     let is_doc = segments[0] == 0x2001 && segments[1] == 0x0db8;
-                    if ip.is_loopback() || ip.is_unspecified() || is_unique_local || is_link_local || is_multicast || is_doc {
+                    if ip.is_loopback()
+                        || ip.is_unspecified()
+                        || is_unique_local
+                        || is_link_local
+                        || is_multicast
+                        || is_doc
+                    {
                         return Err(SecurityValidationError::InvalidUrl(format!(
                             "Security violation: Private or loopback IPv6 destination '{ip}' is strictly prohibited"
                         )));
@@ -464,7 +470,11 @@ impl SecurityValidator {
             dos_header[0x3F],
         ]) as usize;
 
-        if pe_offset < 64 || pe_offset.checked_add(6).map_or(true, |end| end > file_len as usize) {
+        if pe_offset < 64
+            || pe_offset
+                .checked_add(6)
+                .map_or(true, |end| end > file_len as usize)
+        {
             return Err(SecurityValidationError::InvalidExecutableHeader(format!(
                 "Invalid PE header offset: {pe_offset} (< 64 or exceeds file bounds {file_len} bytes)"
             )));

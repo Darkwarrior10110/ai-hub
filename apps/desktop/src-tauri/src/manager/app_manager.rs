@@ -1418,12 +1418,15 @@ impl AppLifecycleManager {
                     if let Ok(inv) = self.runtime.capture_process_inventory(&active_proc, def) {
                         for item in inv {
                             if item.pid != active_proc.pid
-                                && self.runtime.is_process_running(&ProcessIdentity::new(
-                                    item.pid,
-                                    String::new(),
-                                    None,
-                                    ProcessOwnership::StartedByAIHub,
-                                )).unwrap_or(false)
+                                && self
+                                    .runtime
+                                    .is_process_running(&ProcessIdentity::new(
+                                        item.pid,
+                                        String::new(),
+                                        None,
+                                        ProcessOwnership::StartedByAIHub,
+                                    ))
+                                    .unwrap_or(false)
                                 && !remaining_fleet_alive.contains(&item.pid)
                             {
                                 remaining_fleet_alive.push(item.pid);
@@ -1435,18 +1438,24 @@ impl AppLifecycleManager {
                             .find_process_fleet(active_proc.pid, active_proc.start_time_ticks)
                             .unwrap_or_default();
                         for p in remaining_fleet {
-                            if self.runtime.is_process_running(&ProcessIdentity::new(
-                                p,
-                                String::new(),
-                                None,
-                                ProcessOwnership::StartedByAIHub,
-                            )).unwrap_or(true) && !remaining_fleet_alive.contains(&p) {
+                            if self
+                                .runtime
+                                .is_process_running(&ProcessIdentity::new(
+                                    p,
+                                    String::new(),
+                                    None,
+                                    ProcessOwnership::StartedByAIHub,
+                                ))
+                                .unwrap_or(true)
+                                && !remaining_fleet_alive.contains(&p)
+                            {
                                 remaining_fleet_alive.push(p);
                             }
                         }
                     }
 
-                    if verified_dead && remaining_main.is_none() && remaining_fleet_alive.is_empty() {
+                    if verified_dead && remaining_main.is_none() && remaining_fleet_alive.is_empty()
+                    {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));

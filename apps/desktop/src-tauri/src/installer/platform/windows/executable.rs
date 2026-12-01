@@ -2,7 +2,9 @@ use crate::installer::{
     catalog::{InstallSource, InstallerProviderSpec},
     platform::windows::downloader::{Downloader, SafeCurlDownloader},
     report::{InstallStatus, ProviderInstallOutcome},
-    security::{ProviderConsent, SecurityValidator, SignatureVerificationResult, SignatureVerifier},
+    security::{
+        ProviderConsent, SecurityValidator, SignatureVerificationResult, SignatureVerifier,
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -84,7 +86,10 @@ fn clean_dn_value(val: &str) -> String {
         if ch == '\\' && i + 1 < chars.len() {
             let next_ch = chars[i + 1];
             // Check for RFC 4514 section 3 hex escape \XX (e.g. \20 = space, \2C = comma)
-            if next_ch.is_ascii_hexdigit() && i + 2 < chars.len() && chars[i + 2].is_ascii_hexdigit() {
+            if next_ch.is_ascii_hexdigit()
+                && i + 2 < chars.len()
+                && chars[i + 2].is_ascii_hexdigit()
+            {
                 let hex_str: String = [next_ch, chars[i + 2]].iter().collect();
                 if let Ok(byte_val) = u8::from_str_radix(&hex_str, 16) {
                     result.push(byte_val as char);
@@ -93,7 +98,10 @@ fn clean_dn_value(val: &str) -> String {
                 }
             }
             // Check for RFC 4514 escaped characters: " + , ; < = > \ # and space
-            if matches!(next_ch, ',' | ';' | '=' | '"' | '\\' | '+' | '<' | '>' | '#' | ' ') {
+            if matches!(
+                next_ch,
+                ',' | ';' | '=' | '"' | '\\' | '+' | '<' | '>' | '#' | ' '
+            ) {
                 result.push(next_ch);
                 i += 2;
                 continue;
@@ -380,13 +388,16 @@ impl WindowsExecutableInstaller {
                 }
 
                 // 2. Defense-in-depth: Unconditionally validate PE executable header
-                if let Err(e) = SecurityValidator::validate_downloaded_executable(&temp_path, 1024) {
+                if let Err(e) = SecurityValidator::validate_downloaded_executable(&temp_path, 1024)
+                {
                     let _ = std::fs::remove_file(&temp_path);
                     return ProviderInstallOutcome {
                         provider_id: spec.id,
                         display_name: spec.display_name.clone(),
                         status: InstallStatus::Failed,
-                        message: format!("Security verification failed: Invalid PE executable: {e}"),
+                        message: format!(
+                            "Security verification failed: Invalid PE executable: {e}"
+                        ),
                         installed_location: None,
                     };
                 }
@@ -395,7 +406,9 @@ impl WindowsExecutableInstaller {
                 let sig_result = self.verifier.verify(&temp_path);
 
                 // Reject tampered binaries (digest hash mismatch) immediately
-                if let SignatureVerificationResult::UntrustedOrSelfSigned { reason, .. } = &sig_result {
+                if let SignatureVerificationResult::UntrustedOrSelfSigned { reason, .. } =
+                    &sig_result
+                {
                     let r_lower = reason.to_lowercase();
                     if r_lower.contains("hash mismatch") || r_lower.contains("tampered") {
                         let _ = std::fs::remove_file(&temp_path);
@@ -551,13 +564,16 @@ impl WindowsExecutableInstaller {
                 }
 
                 // 3. Defense-in-depth: Unconditionally validate PE executable header
-                if let Err(e) = SecurityValidator::validate_downloaded_executable(&temp_path, 1024) {
+                if let Err(e) = SecurityValidator::validate_downloaded_executable(&temp_path, 1024)
+                {
                     let _ = std::fs::remove_file(&temp_path);
                     return ProviderInstallOutcome {
                         provider_id: spec.id,
                         display_name: spec.display_name.clone(),
                         status: InstallStatus::Failed,
-                        message: format!("Security verification failed: Invalid PE executable: {e}"),
+                        message: format!(
+                            "Security verification failed: Invalid PE executable: {e}"
+                        ),
                         installed_location: None,
                     };
                 }
