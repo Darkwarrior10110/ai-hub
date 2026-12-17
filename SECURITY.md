@@ -71,7 +71,7 @@ If you discover a security vulnerability in AI-Hub, please report it responsibly
 
 1. **Do NOT open a public GitHub issue.** Public disclosures put other users at risk before a patch is prepared.
 2. Email your findings directly to the repository maintainer:
-   - **Primary Contact**: `bhavesh@ai-hub.dev` or via GitHub Private Vulnerability Reporting at [AI-Hub Security Advisories](https://github.com/Darkwarrior10110/ai-hub/security/advisories).
+   - **Primary Contact**: GitHub Private Vulnerability Reporting at [AI-Hub Security Advisories](https://github.com/Darkwarrior10110/ai-hub/security/advisories).
 3. Include detailed information:
    - Vulnerability category (e.g., PID reuse race condition, SSRF bypass, path traversal).
    - Affected component(s) and operating system.
