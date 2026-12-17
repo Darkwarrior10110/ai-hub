@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "ai-hub-installer"
 path = "src/bin/installer.rs"
 
+[[bin]]
+name = "ai-hub-appimage"
+path = "src/bin/appimage_launcher.rs"
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]

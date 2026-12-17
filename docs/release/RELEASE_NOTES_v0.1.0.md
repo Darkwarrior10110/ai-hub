@@ -1,5 +1,8 @@
 # AI-Hub v0.1.0 Release Notes
 
+> [!NOTE]
+> These are the historical release notes for **v0.1.0** (`2026-11-26`). For subsequent Linux AppImage packaging (`AI-Hub.AppImage`), updated Linux provider packaging (Anthropic APT for Claude Desktop, Snap `--edge` for Grok, AppImage for Kimi), in-app GUI installation, and TUI rendering fixes on `main`, see [CHANGELOG.md](../../CHANGELOG.md) (`[Unreleased]`) and [Linux Setup Guide](../installation/LINUX_SETUP.md).
+
 **Release Date:** November 26, 2026
 **Primary Target Platform:** Windows 11 / Windows 10 (x86_64)
 **Secondary Platform:** Linux (Debian / Ubuntu / Parrot x86_64)

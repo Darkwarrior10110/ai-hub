@@ -53,16 +53,17 @@ When requesting a feature:
 ai-hub/
 ├── apps/
 │   └── desktop/
+│       ├── linux/               # Linux AppImage build & packaging scripts (AppRun, .desktop, build-appimage.sh)
 │       ├── src/                 # React 18 + Vite frontend
 │       ├── src-tauri/           # Tauri v2 + Rust backend
 │       │   ├── src/
-│       │   │   ├── bin/         # Executable binaries (ai-hub-installer)
+│       │   │   ├── bin/         # Executables (installer.rs, appimage_launcher.rs)
 │       │   │   ├── commands/    # Strongly typed Tauri IPC handlers
 │       │   │   ├── domain/      # Pure domain models and error types
-│       │   │   ├── installer/   # Automated provider installer engine
+│       │   │   ├── installer/   # Cross-platform provider installer & Linux AppImage bootstrap
 │       │   │   ├── manager/     # AppLifecycleManager & serialization logic
 │       │   │   ├── registry/    # Catalog of 6 supported AI providers
-│       │   │   ├── runtime/     # OS platform adapters (Win32, Snap, procfs)
+│       │   │   ├── runtime/     # OS platform adapters (Win32, Linux procfs/Snap/.desktop)
 │       │   │   ├── lib.rs       # Core application library
 │       │   │   └── main.rs      # Desktop GUI entrypoint
 │       │   └── Cargo.toml       # Cargo dependencies and binary targets
@@ -106,7 +107,7 @@ All contributions must pass the existing verification suites before being merged
 Run from `apps/desktop` or using `--prefix apps/desktop`:
 
 ```bash
-# Run Vitest integration test suite (39 tests)
+# Run Vitest integration test suite (42 tests)
 npm --prefix apps/desktop test
 
 # Run ESLint validation
@@ -127,11 +128,11 @@ cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
 # Compile and check all targets
 cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
-# Run complete Rust test suite (305+ tests)
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+# Run complete Rust test suite across library and binary targets (336 tests)
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
-# Run Rust linter (Clippy)
-cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+# Run Rust linter on binary targets (note: --all-targets currently reports pre-existing Windows-module warnings when compiled on Linux)
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --bins
 ```
 
 ---

@@ -37,8 +37,13 @@ impl ProviderRegistry {
                 SupportedPlatform::Windows,
                 SupportedPlatform::MacOS,
             ],
-            candidate_snap_names: vec!["chatgpt-desktop".to_string(), "chatgpt".to_string()],
+            candidate_snap_names: vec![
+                "chatgpt-desktop-linux".to_string(),
+                "chatgpt-desktop".to_string(),
+                "chatgpt".to_string(),
+            ],
             candidate_desktop_ids: vec![
+                "chatgpt-desktop-linux_chatgpt-desktop-linux.desktop".to_string(),
                 "chatgpt-desktop_chatgpt-desktop.desktop".to_string(),
                 "chatgpt.desktop".to_string(),
             ],
@@ -121,6 +126,7 @@ impl ProviderRegistry {
             ],
             candidate_snap_names: vec!["claude-desktop".to_string(), "claude".to_string()],
             candidate_desktop_ids: vec![
+                "com.anthropic.Claude.desktop".to_string(),
                 "claude-desktop.desktop".to_string(),
                 "claude.desktop".to_string(),
             ],
@@ -156,6 +162,7 @@ impl ProviderRegistry {
             ],
             candidate_snap_names: vec!["grok-desktop".to_string(), "grok".to_string()],
             candidate_desktop_ids: vec![
+                "grok-desktop_grok-desktop.desktop".to_string(),
                 "grok-desktop.desktop".to_string(),
                 "grok.desktop".to_string(),
             ],
@@ -187,6 +194,7 @@ impl ProviderRegistry {
             ],
             candidate_snap_names: vec!["perplexity-desktop".to_string(), "perplexity".to_string()],
             candidate_desktop_ids: vec![
+                "perplexity-desktop_perplexity-desktop.desktop".to_string(),
                 "perplexity-desktop.desktop".to_string(),
                 "perplexity.desktop".to_string(),
             ],
@@ -222,6 +230,9 @@ impl ProviderRegistry {
             ],
             candidate_snap_names: vec!["kimi-desktop".to_string(), "kimi".to_string()],
             candidate_desktop_ids: vec![
+                "ai-hub-kimi.desktop".to_string(),
+                "kimi-desktop-linux.desktop".to_string(),
+                "Kimi.desktop".to_string(),
                 "kimi-desktop.desktop".to_string(),
                 "kimi.desktop".to_string(),
             ],

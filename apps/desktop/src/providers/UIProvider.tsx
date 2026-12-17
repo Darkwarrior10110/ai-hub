@@ -8,6 +8,7 @@ import {
   type RuntimeSettings,
   type DiscoverySnapshot,
   type LaunchResult,
+  type ProviderInstallOutcome,
   type ResourceSnapshot,
 } from '../services/gateway';
 
@@ -25,6 +26,10 @@ interface UIState {
   discoverySnapshot: DiscoverySnapshot | null;
   systemResources: ResourceSnapshot | null;
   isScanning: boolean;
+  isInstalling: boolean;
+  installingProviderId: ProviderId | null;
+  lastInstallOutcome: ProviderInstallOutcome | null;
+  clearInstallOutcome: () => void;
   isLaunching: boolean;
   launchingProviderId: ProviderId | null;
   isStopping: Record<ProviderId, boolean>;
@@ -35,6 +40,7 @@ interface UIState {
   clearSwitchError: () => void;
   lastLaunchResult: LaunchResult | null;
   scanApplications: () => Promise<void>;
+  installProvider: (id: ProviderId, confirmThirdParty?: boolean) => Promise<ProviderInstallOutcome>;
   launchProvider: (id: ProviderId) => Promise<LaunchResult>;
   stopProvider: (id: ProviderId) => Promise<void>;
   forceStopProvider: (id: ProviderId) => Promise<void>;
@@ -77,6 +83,9 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const [discoverySnapshot, setDiscoverySnapshot] = useState<DiscoverySnapshot | null>(null);
   const [systemResources, setSystemResources] = useState<ResourceSnapshot | null>(null);
   const [isScanning, setIsScanning] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const [installingProviderId, setInstallingProviderId] = useState<ProviderId | null>(null);
+  const [lastInstallOutcome, setLastInstallOutcome] = useState<ProviderInstallOutcome | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
   const [launchingProviderId, setLaunchingProviderId] = useState<ProviderId | null>(null);
   const [isStopping, setIsStopping] = useState<Record<ProviderId, boolean>>({
@@ -105,6 +114,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const lastStateMutationTimestampRef = useRef<number>(Date.now());
   const isSwitchingRef = useRef<boolean>(false);
   const isLaunchingRef = useRef<boolean>(false);
+  const isInstallingRef = useRef<boolean>(false);
   const isAnyStoppingRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -116,11 +126,19 @@ export function UIProvider({ children }: { children: ReactNode }) {
   }, [isLaunching]);
 
   useEffect(() => {
+    isInstallingRef.current = isInstalling;
+  }, [isInstalling]);
+
+  useEffect(() => {
     isAnyStoppingRef.current = Object.values(isStopping).some(Boolean);
   }, [isStopping]);
 
   const clearSwitchError = useCallback(() => {
     setSwitchError(null);
+  }, []);
+
+  const clearInstallOutcome = useCallback(() => {
+    setLastInstallOutcome(null);
   }, []);
 
   const refreshSystemResources = useCallback(async () => {
@@ -190,6 +208,39 @@ export function UIProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshProviderStates, refreshSystemResources]);
 
+  const installProvider = useCallback(
+    async (id: ProviderId, confirmThirdParty = false): Promise<ProviderInstallOutcome> => {
+      setIsInstalling(true);
+      setInstallingProviderId(id);
+      isInstallingRef.current = true;
+      stateVersionRef.current += 1;
+      lastStateMutationTimestampRef.current = Date.now();
+      try {
+        const outcome = await gatewayService.installProvider(id, confirmThirdParty);
+        setLastInstallOutcome(outcome);
+        return outcome;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const failureOutcome: ProviderInstallOutcome = {
+          provider_id: id,
+          display_name: id,
+          status: 'Failed',
+          message,
+          installed_location: null,
+        };
+        setLastInstallOutcome(failureOutcome);
+        throw err;
+      } finally {
+        isInstallingRef.current = false;
+        setIsInstalling(false);
+        setInstallingProviderId(null);
+        await scanApplications();
+        await refreshProviderStates();
+      }
+    },
+    [scanApplications, refreshProviderStates]
+  );
+
   const reconcileStates = useCallback(async () => {
     const reqVersion = ++stateVersionRef.current;
     const reqTime = Date.now();
@@ -242,7 +293,12 @@ export function UIProvider({ children }: { children: ReactNode }) {
 
     const poll = async () => {
       if (!isMounted || inFlight) return;
-      if (isSwitchingRef.current || isLaunchingRef.current || isAnyStoppingRef.current) {
+      if (
+        isSwitchingRef.current ||
+        isLaunchingRef.current ||
+        isInstallingRef.current ||
+        isAnyStoppingRef.current
+      ) {
         timerId = setTimeout(poll, 1500);
         return;
       }
@@ -522,6 +578,10 @@ export function UIProvider({ children }: { children: ReactNode }) {
         discoverySnapshot,
         systemResources,
         isScanning,
+        isInstalling,
+        installingProviderId,
+        lastInstallOutcome,
+        clearInstallOutcome,
         isLaunching,
         launchingProviderId,
         isStopping,
@@ -532,6 +592,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
         clearSwitchError,
         lastLaunchResult,
         scanApplications,
+        installProvider,
         launchProvider,
         stopProvider,
         forceStopProvider,

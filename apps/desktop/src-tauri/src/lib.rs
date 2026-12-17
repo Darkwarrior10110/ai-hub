@@ -37,6 +37,7 @@ pub fn run() {
             commands::update_runtime_settings,
             commands::discover_provider,
             commands::discover_all_providers,
+            commands::install_provider,
             commands::launch_provider,
             commands::stop_provider,
             commands::force_stop_provider,

@@ -1264,5 +1264,106 @@ describe('GatewayLaunch Milestone 3 Frontend Integration', () => {
         expect(state.shutdown_diagnostics?.remaining_process_count).toBe(5);
       });
     });
+
+    describe('Provider Catalog & Installation Integration', () => {
+      it('should return all six providers in non-Tauri fallback catalog metadata and discovery', async () => {
+        const g = globalThis as Record<string, unknown>;
+        const hadWindow = 'window' in g;
+        const hadTauri = '__TAURI_INTERNALS__' in g;
+        const prevWindow = g.window;
+        const prevTauri = g.__TAURI_INTERNALS__;
+        delete g.__TAURI_INTERNALS__;
+
+        try {
+          const providers = await gatewayService.listProviders();
+          const ids = providers.map((p) => p.id);
+          expect(ids).toEqual(['chatgpt', 'gemini', 'claude', 'grok', 'perplexity', 'kimi']);
+
+          const chatgpt = providers.find((p) => p.id === 'chatgpt');
+          const claude = providers.find((p) => p.id === 'claude');
+          const kimi = providers.find((p) => p.id === 'kimi');
+          expect(chatgpt?.candidate_snap_names).toContain('chatgpt-desktop-linux');
+          expect(claude?.candidate_desktop_ids).toContain('com.anthropic.Claude.desktop');
+          expect(kimi?.candidate_desktop_ids).toContain('ai-hub-kimi.desktop');
+
+          const discovery = await gatewayService.discoverAllProviders();
+          expect(discovery.results.map((r) => r.provider_id)).toEqual([
+            'chatgpt',
+            'gemini',
+            'claude',
+            'grok',
+            'perplexity',
+            'kimi',
+          ]);
+        } finally {
+          if (hadWindow) g.window = prevWindow;
+          else delete g.window;
+          if (hadTauri) g.__TAURI_INTERNALS__ = prevTauri;
+        }
+      });
+
+      it('should reject installProvider when Tauri native runtime is unavailable', async () => {
+        const g = globalThis as Record<string, unknown>;
+        const hadTauri = '__TAURI_INTERNALS__' in g;
+        const prevTauri = g.__TAURI_INTERNALS__;
+        delete g.__TAURI_INTERNALS__;
+
+        try {
+          await expect(gatewayService.installProvider('kimi', true)).rejects.toThrow(
+            'requires the native Tauri runtime'
+          );
+        } finally {
+          if (hadTauri) g.__TAURI_INTERNALS__ = prevTauri;
+        }
+      });
+
+      it('should invoke install_provider and propagate AlreadyInstalled, Success, and Failed outcomes', async () => {
+        // @ts-expect-error simulate window
+        globalThis.window = globalThis;
+        // @ts-expect-error simulate __TAURI_INTERNALS__
+        globalThis.__TAURI_INTERNALS__ = {};
+
+        vi.mocked(tauriCore.invoke)
+          .mockResolvedValueOnce({
+            provider_id: 'chatgpt',
+            display_name: 'ChatGPT',
+            status: 'AlreadyInstalled',
+            message: 'Already installed via Snap (chatgpt-desktop) at /snap/bin/chatgpt-desktop',
+            installed_location: '/snap/bin/chatgpt-desktop',
+          })
+          .mockResolvedValueOnce({
+            provider_id: 'kimi',
+            display_name: 'Kimi',
+            status: 'Success',
+            message: 'Installed Kimi AppImage to ~/.local/share/ai-hub/apps/kimi/Kimi_0.1.4_amd64.AppImage',
+            installed_location: '/home/user/.local/share/ai-hub/apps/kimi/Kimi_0.1.4_amd64.AppImage',
+          })
+          .mockResolvedValueOnce({
+            provider_id: 'grok',
+            display_name: 'Grok',
+            status: 'Failed',
+            message: 'snap install failed: network unreachable',
+            installed_location: null,
+          });
+
+        const existing = await gatewayService.installProvider('chatgpt');
+        expect(tauriCore.invoke).toHaveBeenCalledWith('install_provider', {
+          providerId: 'chatgpt',
+          confirmThirdParty: false,
+        });
+        expect(existing.status).toBe('AlreadyInstalled');
+
+        const installed = await gatewayService.installProvider('kimi', true);
+        expect(tauriCore.invoke).toHaveBeenCalledWith('install_provider', {
+          providerId: 'kimi',
+          confirmThirdParty: true,
+        });
+        expect(installed.status).toBe('Success');
+
+        const failed = await gatewayService.installProvider('grok', true);
+        expect(failed.status).toBe('Failed');
+        expect(failed.message).toContain('network unreachable');
+      });
+    });
   });
 });

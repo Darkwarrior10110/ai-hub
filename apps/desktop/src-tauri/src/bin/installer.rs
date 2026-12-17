@@ -20,7 +20,10 @@ fn print_help(theme: &TerminalTheme) {
     println!("{}", title);
     println!();
     println!("{}", theme.secondary("USAGE:"));
+    #[cfg(target_os = "windows")]
     println!("    ai-hub-installer.exe [OPTIONS]");
+    #[cfg(not(windows))]
+    println!("    ai-hub-installer [OPTIONS]");
     println!();
     println!("{}", theme.secondary("OPTIONS:"));
     println!("    -h, --help                          Print help documentation");
@@ -36,15 +39,29 @@ fn print_help(theme: &TerminalTheme) {
     println!(
         "        --no-launch                     Do not automatically launch AI-Hub after install"
     );
-    println!("        --confirm-unverified[=<NAME>]   Explicit consent for third-party unverified distributions (e.g. grok)");
+    println!("        --confirm-unverified[=<NAME>]   Explicit consent for third-party unverified distributions (e.g. grok, kimi)");
     println!();
     println!("{}", theme.secondary("SUPPORTED AI PROVIDERS:"));
-    println!("    • ChatGPT       Microsoft Store (Official)");
-    println!("    • Claude        Microsoft Store (Official)");
-    println!("    • Perplexity    Microsoft Store (Official)");
-    println!("    • Kimi          Microsoft Store (Official)");
-    println!("    • Gemini        Official Google Source (Verified Download)");
-    println!("    • Grok          Third-party Community Distribution (Requires Scoped Consent)");
+    #[cfg(target_os = "windows")]
+    {
+        println!("    • ChatGPT       Microsoft Store (Official)");
+        println!("    • Claude        Microsoft Store (Official)");
+        println!("    • Perplexity    Microsoft Store (Official)");
+        println!("    • Kimi          Microsoft Store (Official)");
+        println!("    • Gemini        Official Google Source (Verified Download)");
+        println!(
+            "    • Grok          Third-party Community Distribution (Requires Scoped Consent)"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        println!("    • ChatGPT       Snap Store (chatgpt-desktop-linux)");
+        println!("    • Claude        Official Anthropic APT Repository (claude-desktop GUI)");
+        println!("    • Gemini        Snap Store (gemini-desktop)");
+        println!("    • Perplexity    Snap Store (perplexity-desktop)");
+        println!("    • Grok          Snap Store Edge Channel (grok-desktop --edge, Community)");
+        println!("    • Kimi          GitHub AppImage (Kimi_0.1.4_amd64.AppImage, Community)");
+    }
     println!();
 }
 
@@ -152,6 +169,8 @@ struct CliOptions {
     dry_run: bool,
     providers: Option<String>,
     confirm_unverified: Option<Option<String>>,
+    #[cfg(not(windows))]
+    report_json: Option<String>,
 }
 
 fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
@@ -163,6 +182,8 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
         dry_run: false,
         providers: None,
         confirm_unverified: None,
+        #[cfg(not(windows))]
+        report_json: None,
     };
 
     let mut i = 1;
@@ -205,6 +226,21 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
                 opts.confirm_unverified = Some(None);
             }
         } else {
+            #[cfg(not(windows))]
+            if let Some(val) = arg.strip_prefix("--report-json=") {
+                opts.report_json = Some(val.to_string());
+                i += 1;
+                continue;
+            } else if arg == "--report-json" {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    i += 1;
+                    opts.report_json = Some(args[i].clone());
+                    i += 1;
+                    continue;
+                } else {
+                    return Err("Missing required path for --report-json".to_string());
+                }
+            }
             return Err(format!(
                 "Unrecognized argument: '{arg}'. Run with --help for usage."
             ));
@@ -214,6 +250,35 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions, String> {
     }
 
     Ok(opts)
+}
+
+#[cfg(not(windows))]
+fn write_report_json_if_requested(
+    report_path: Option<&str>,
+    report: &app_lib::installer::report::InstallationReport,
+) -> Result<(), String> {
+    let Some(path_str) = report_path else {
+        return Ok(());
+    };
+    let dest = std::path::Path::new(path_str);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create report directory '{}': {e}",
+                parent.display()
+            )
+        })?;
+    }
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| format!("Failed to serialize installer report: {e}"))?;
+    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, json)
+        .map_err(|e| format!("Failed writing report '{}': {e}", tmp.display()))?;
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed finalizing report '{}': {e}", dest.display())
+    })?;
+    Ok(())
 }
 
 fn main() {
@@ -283,6 +348,9 @@ fn main() {
     let selected_ids = match selection {
         UserSelection::Cancel => {
             println!("{}", theme.secondary("\nInstallation cancelled by user."));
+            #[cfg(not(windows))]
+            std::process::exit(130);
+            #[cfg(windows)]
             return;
         }
         UserSelection::All => catalog.list().iter().map(|s| s.id).collect(),
@@ -294,6 +362,9 @@ fn main() {
             "{}",
             theme.amber("\nNo AI providers were selected for installation. Exiting.")
         );
+        #[cfg(not(windows))]
+        std::process::exit(2);
+        #[cfg(windows)]
         return;
     }
 
@@ -435,12 +506,37 @@ fn main() {
                 theme.secondary("No providers marked for installation.")
             );
         }
-        if !flag_no_launch {
-            println!("{}", theme.cyan("\n[AI-HUB] Launching AI-Hub..."));
-            let report = orchestrator.execute_plan(&plan);
-            print!("{}", report.format_cyberpunk(&theme));
+        #[cfg(windows)]
+        {
+            if !flag_no_launch {
+                println!("{}", theme.cyan("\n[AI-HUB] Launching AI-Hub..."));
+                let report = orchestrator.execute_plan(&plan);
+                print!("{}", report.format_cyberpunk(&theme));
+            }
+            return;
         }
-        return;
+        #[cfg(not(windows))]
+        {
+            if !flag_no_launch || cli_opts.report_json.is_some() {
+                if !flag_no_launch {
+                    println!("{}", theme.cyan("\n[AI-HUB] Launching AI-Hub..."));
+                }
+                let report = orchestrator.execute_plan(&plan);
+                if !flag_no_launch {
+                    print!("{}", report.format_cyberpunk(&theme));
+                }
+                if let Err(e) =
+                    write_report_json_if_requested(cli_opts.report_json.as_deref(), &report)
+                {
+                    eprintln!("{}", theme.red(&e));
+                    std::process::exit(1);
+                }
+            }
+            if !plan.failed().is_empty() {
+                std::process::exit(1);
+            }
+            return;
+        }
     }
 
     if flag_dry_run {
@@ -454,7 +550,7 @@ fn main() {
         return;
     }
 
-    // 6. Provider-Scoped Consent Resolution for Third-Party Executables (e.g. Grok)
+    // 6. Provider-Scoped Consent Resolution for Third-Party Executables
     let explicit_consent_provider = match &cli_opts.confirm_unverified {
         Some(Some(name)) => Some(name.clone()),
         _ => None,
@@ -462,6 +558,7 @@ fn main() {
     let flag_confirm_unverified_bare = matches!(&cli_opts.confirm_unverified, Some(None));
 
     let mut consent = ProviderConsent::new();
+    #[cfg(target_os = "windows")]
     let third_party_to_install: Vec<&app_lib::installer::planner::PlannedItem> = to_install
         .iter()
         .copied()
@@ -475,6 +572,22 @@ fn main() {
             }
             false
         })
+        .collect();
+    #[cfg(not(windows))]
+    let third_party_to_install: Vec<app_lib::installer::planner::PlannedItem> = to_install
+        .iter()
+        .copied()
+        .filter(|item| {
+            if let Some(spec) = catalog.get(item.provider_id) {
+                return match &spec.linux_source {
+                    Some(InstallSource::DirectDownload { is_third_party, .. }) => *is_third_party,
+                    Some(InstallSource::LinuxPackage { method, .. }) => method == "snap:edge",
+                    _ => false,
+                };
+            }
+            false
+        })
+        .cloned()
         .collect();
 
     if let Some(providers_str) = explicit_consent_provider {
@@ -530,41 +643,46 @@ fn main() {
     for item in &third_party_to_install {
         if !consent.has_consent(item.provider_id) {
             let spec = catalog.get(item.provider_id).unwrap();
-            let box_w = 66;
-            let border_top = theme.amber(&format!("╭{}╮", "─".repeat(box_w)));
-            let border_mid = theme.amber(&format!("├{}┤", "─".repeat(box_w)));
-            let border_bot = theme.amber(&format!("╰{}╯", "─".repeat(box_w)));
-            let vb = theme.amber("│");
-
-            println!("{}", border_top);
             let notice_title = "▲ SECURITY NOTICE: THIRD-PARTY DISTRIBUTION DETECTED";
-            let pad_title = box_w.saturating_sub(notice_title.len() + 2);
-            println!(
-                "{}  {}{}{}",
-                vb,
-                theme.bold(&theme.amber(notice_title)),
-                " ".repeat(pad_title),
-                vb
+
+            #[cfg(target_os = "windows")]
+            let (l1, l2, l3, l4) = (
+                format!("  Provider: {} ({})", item.display_name, spec.vendor),
+                "  Source:   Community distribution via GitHub Releases".to_string(),
+                "  Status:   Unverified community binary (not an official release)".to_string(),
+                "  Security: AI-Hub validates signatures but requires explicit consent."
+                    .to_string(),
             );
-            println!("{}", border_mid);
+            #[cfg(not(windows))]
+            let (l1, l2, l3, l4) = match &spec.linux_source {
+                Some(InstallSource::LinuxPackage { package_name, .. }) => (
+                    format!("  Provider: {} (Community Snap Edge)", item.display_name),
+                    format!("  Source:   Snap Store ({package_name} --edge)"),
+                    "  Status:   Unverified community release (not official)".to_string(),
+                    "  Security: AI-Hub verifies store metadata & requires consent.".to_string(),
+                ),
+                Some(InstallSource::DirectDownload { publisher_name, .. }) => (
+                    format!(
+                        "  Provider: {} (Community by {})",
+                        item.display_name,
+                        publisher_name.as_deref().unwrap_or("third-party")
+                    ),
+                    "  Source:   Community AppImage via GitHub Releases".to_string(),
+                    "  Status:   Unverified community binary (not an official release)".to_string(),
+                    "  Security: AI-Hub validates ELF64/AppImage & requires consent.".to_string(),
+                ),
+                _ => (
+                    format!("  Provider: {} ({})", item.display_name, spec.vendor),
+                    "  Source:   Community Linux distribution".to_string(),
+                    "  Status:   Unverified community distribution".to_string(),
+                    "  Security: Explicit user consent is required before install.".to_string(),
+                ),
+            };
 
-            let l1 = format!("  Provider: {} ({})", item.display_name, spec.vendor);
-            let pad1 = box_w.saturating_sub(l1.len());
-            println!("{}{}{}{}", vb, theme.main(&l1), " ".repeat(pad1), vb);
-
-            let l2 = "  Source:   Community distribution via GitHub Releases";
-            let pad2 = box_w.saturating_sub(l2.len());
-            println!("{}{}{}{}", vb, theme.secondary(l2), " ".repeat(pad2), vb);
-
-            let l3 = "  Status:   Unverified community binary (not an official release)";
-            let pad3 = box_w.saturating_sub(l3.len());
-            println!("{}{}{}{}", vb, theme.amber(l3), " ".repeat(pad3), vb);
-
-            let l4 = "  Security: AI-Hub validates signatures but requires explicit consent.";
-            let pad4 = box_w.saturating_sub(l4.len());
-            println!("{}{}{}{}", vb, theme.secondary(l4), " ".repeat(pad4), vb);
-
-            println!("{}", border_bot);
+            print!(
+                "{}",
+                format_security_notice_box(notice_title, &l1, &l2, &l3, &l4, &theme)
+            );
 
             if flag_yes {
                 println!(
@@ -605,17 +723,98 @@ fn main() {
         }
     }
 
+    #[cfg(not(windows))]
+    let mut declined_outcomes: Vec<app_lib::installer::report::ProviderInstallOutcome> = Vec::new();
+    #[cfg(not(windows))]
+    {
+        let declined_ids: std::collections::HashSet<_> = third_party_to_install
+            .iter()
+            .filter(|item| !consent.has_consent(item.provider_id))
+            .map(|item| item.provider_id)
+            .collect();
+        if !declined_ids.is_empty() {
+            for item in &third_party_to_install {
+                if declined_ids.contains(&item.provider_id) {
+                    declined_outcomes.push(app_lib::installer::report::ProviderInstallOutcome {
+                        provider_id: item.provider_id,
+                        display_name: item.display_name.clone(),
+                        status: app_lib::installer::report::InstallStatus::SkippedByUser,
+                        message:
+                            "Skipped: Explicit consent for third-party distribution was not granted"
+                                .to_string(),
+                        installed_location: None,
+                    });
+                }
+            }
+            plan.items
+                .retain(|i| !declined_ids.contains(&i.provider_id));
+        }
+    }
+
     let mut orchestrator = orchestrator;
     orchestrator.set_consent(consent);
+
+    #[cfg(not(windows))]
+    if plan.to_install().is_empty() {
+        let mut report = if plan.items.is_empty() {
+            let (os_name, os_arch) = InstallerOrchestrator::detect_os_and_arch();
+            app_lib::installer::report::InstallationReport::new(
+                os_name.to_string(),
+                os_arch.to_string(),
+            )
+        } else {
+            orchestrator.execute_plan(&plan)
+        };
+        for outcome in declined_outcomes {
+            report.add_outcome(outcome);
+        }
+        print!("{}", report.format_cyberpunk(&theme));
+        if let Err(e) = write_report_json_if_requested(cli_opts.report_json.as_deref(), &report) {
+            eprintln!("{}", theme.red(&e));
+            std::process::exit(1);
+        }
+        let has_failure = report
+            .outcomes
+            .iter()
+            .any(|o| o.status == app_lib::installer::report::InstallStatus::Failed);
+        let has_success = report.outcomes.iter().any(|o| {
+            matches!(
+                o.status,
+                app_lib::installer::report::InstallStatus::Success
+                    | app_lib::installer::report::InstallStatus::AlreadyInstalled
+            )
+        });
+        if has_failure || !has_success || !plan.failed().is_empty() {
+            println!(
+                "{}",
+                theme.red("✗ INSTALLATION DID NOT COMPLETE SUCCESSFULLY ✗")
+            );
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            theme.gradient("★ INSTALLATION WORKFLOW COMPLETED ★", &CYBER_GRADIENT)
+        );
+        return;
+    }
 
     // 7. Final Confirmation Prompt
     if !flag_yes {
         print!("{}", theme.cyan("Proceed with installation? [Y/n]: "));
         io::stdout().flush().unwrap();
         let mut confirm = String::new();
+        #[cfg(target_os = "windows")]
         if io::stdin().read_line(&mut confirm).is_err() {
             println!("{}", theme.secondary("\nAborted."));
             return;
+        }
+        #[cfg(not(windows))]
+        match io::stdin().read_line(&mut confirm) {
+            Ok(0) | Err(_) => {
+                println!("{}", theme.secondary("\nAborted."));
+                std::process::exit(130);
+            }
+            Ok(_) => {}
         }
         let trimmed_confirm = confirm.trim();
         if !trimmed_confirm.is_empty()
@@ -623,7 +822,47 @@ fn main() {
             && !trimmed_confirm.eq_ignore_ascii_case("yes")
         {
             println!("{}", theme.secondary("\nInstallation aborted by user."));
+            #[cfg(not(windows))]
+            std::process::exit(130);
+            #[cfg(windows)]
             return;
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let elevated_names: Vec<String> = plan
+            .to_install()
+            .into_iter()
+            .filter_map(|item| {
+                let spec = catalog.get(item.provider_id)?;
+                match &spec.linux_source {
+                    Some(InstallSource::LinuxPackage { .. }) => Some(spec.display_name.clone()),
+                    _ => None,
+                }
+            })
+            .collect();
+        if !elevated_names.is_empty() {
+            let runner =
+                app_lib::installer::platform::linux::privilege::OsLinuxCommandRunner::new();
+            let reason = format!(
+                "\nAdministrator (sudo) privileges are required to install system packages for: {}",
+                elevated_names.join(", ")
+            );
+            if let Err(auth_err) =
+                app_lib::installer::platform::linux::privilege::pre_authenticate_sudo(
+                    &runner, &reason,
+                )
+            {
+                eprintln!(
+                    "{}",
+                    theme.red(&format!(
+                        "\n[AI-HUB] Authentication failed: {}",
+                        auth_err.combined_summary()
+                    ))
+                );
+                std::process::exit(126);
+            }
         }
     }
 
@@ -636,12 +875,120 @@ fn main() {
 
     // 8. Execute Plan with Cyberpunk Observer
     let mut observer = CyberpunkObserver::new(theme.clone(), plan.items.len());
-    let report = orchestrator.execute_plan_with_observer(&plan, &mut observer);
+    #[allow(unused_mut)]
+    let mut report = orchestrator.execute_plan_with_observer(&plan, &mut observer);
+
+    #[cfg(not(windows))]
+    for outcome in declined_outcomes {
+        report.add_outcome(outcome);
+    }
 
     // 9. Display Final Report
     print!("{}", report.format_cyberpunk(&theme));
+
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = write_report_json_if_requested(cli_opts.report_json.as_deref(), &report) {
+            eprintln!("{}", theme.red(&e));
+            std::process::exit(1);
+        }
+
+        let has_failure = report
+            .outcomes
+            .iter()
+            .any(|o| o.status == app_lib::installer::report::InstallStatus::Failed);
+        let has_success = report.outcomes.iter().any(|o| {
+            matches!(
+                o.status,
+                app_lib::installer::report::InstallStatus::Success
+                    | app_lib::installer::report::InstallStatus::AlreadyInstalled
+            )
+        });
+        if has_failure || !has_success {
+            let auth_failed = report.outcomes.iter().any(|o| {
+                o.status == app_lib::installer::report::InstallStatus::Failed
+                    && (o.message.to_lowercase().contains("permission denied")
+                        || o.message.to_lowercase().contains("authentication"))
+            });
+            println!(
+                "{}",
+                theme.red("✗ INSTALLATION DID NOT COMPLETE SUCCESSFULLY ✗")
+            );
+            std::process::exit(if auth_failed { 126 } else { 1 });
+        }
+    }
+
     println!(
         "{}",
         theme.gradient("★ INSTALLATION WORKFLOW COMPLETED ★", &CYBER_GRADIENT)
     );
+}
+
+fn format_security_notice_box(
+    notice_title: &str,
+    l1: &str,
+    l2: &str,
+    l3: &str,
+    l4: &str,
+    theme: &TerminalTheme,
+) -> String {
+    use std::fmt::Write;
+
+    let box_w = 66;
+    let border_top = theme.amber(&format!("╭{}╮", "─".repeat(box_w)));
+    let border_mid = theme.amber(&format!("├{}┤", "─".repeat(box_w)));
+    let border_bot = theme.amber(&format!("╰{}╯", "─".repeat(box_w)));
+    let vb = theme.amber("│");
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{border_top}");
+    let title_cols = app_lib::installer::ui::terminal_display_width(notice_title);
+    let pad_title = box_w.saturating_sub(title_cols + 2);
+    let _ = writeln!(
+        out,
+        "{}  {}{}{}",
+        vb,
+        theme.bold(&theme.amber(notice_title)),
+        " ".repeat(pad_title),
+        vb
+    );
+    let _ = writeln!(out, "{border_mid}");
+
+    for (raw, styled) in [
+        (l1, theme.main(l1)),
+        (l2, theme.secondary(l2)),
+        (l3, theme.amber(l3)),
+        (l4, theme.secondary(l4)),
+    ] {
+        let pad = box_w.saturating_sub(app_lib::installer::ui::terminal_display_width(raw));
+        let _ = writeln!(out, "{}{}{}{}", vb, styled, " ".repeat(pad), vb);
+    }
+
+    let _ = writeln!(out, "{border_bot}");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_security_notice_box;
+    use app_lib::installer::ui::{terminal_display_width, theme::TerminalTheme};
+
+    #[test]
+    fn test_security_notice_box_aligns_multibyte_header_by_display_width() {
+        let rendered = format_security_notice_box(
+            "▲ SECURITY NOTICE: THIRD-PARTY DISTRIBUTION DETECTED",
+            "  Provider: Grok (Community Snap Edge)",
+            "  Source:   Snap Store (grok-desktop --edge)",
+            "  Status:   Unverified community release (not official)",
+            "  Security: AI-Hub verifies store metadata & requires consent.",
+            &TerminalTheme::plain(),
+        );
+        for line in rendered.lines() {
+            assert_eq!(
+                terminal_display_width(line),
+                68,
+                "Misaligned line width: {line}"
+            );
+        }
+    }
 }

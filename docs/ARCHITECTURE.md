@@ -7,7 +7,7 @@
 Modern AI power users and software engineers frequently rely on multiple specialized AI desktop applications—such as OpenAI ChatGPT, Anthropic Claude, Google Gemini, xAI Grok, Perplexity AI, and Moonshot AI Kimi. However, modern AI desktop applications are primarily built on Electron or Chromium shells, each consuming between 350 MB and 1.5 GB of system memory, alongside lingering GPU helpers, audio daemons, and crashpad handlers. Running several of these applications concurrently degrades system responsiveness, especially on machines with 8 GB to 16 GB of RAM, and is prohibitive on 4 GB systems.
 
 AI-Hub addresses this operational bottleneck by serving as a unified native desktop control plane. Rather than acting as a chatbot, web scraper, or API proxy, AI-Hub provides:
-1. **Deterministic Application Discovery**: Automatic detection of registered Microsoft Store packages, Windows registry entries, and Linux Snaps across 6 major AI desktop providers.
+1. **Deterministic Application Discovery**: Automatic detection of registered Microsoft Store packages, Windows registry entries, Linux Snaps, official APT packages (`claude-desktop`), per-user AppImages (`Kimi_0.1.4_amd64.AppImage`), and XDG `.desktop` entries across 6 major AI desktop providers.
 2. **Coordinated Lifecycle Control**: Explicit launching, graceful window closure, controlled force termination, and serialized switching between providers.
 3. **Resource Saver Mode**: Single-application enforcement that serializes application usage, ensuring only one heavy AI client executes at a time while preserving user state.
 4. **Anti-PID-Reuse Process Tracking**: Tracking anchored by 64-bit OS process creation timestamps to eliminate process identification errors caused by PID recycling.
@@ -78,9 +78,9 @@ AI-Hub employs a hybrid native architecture: a lightweight React/TypeScript inte
 
 - **Role**: Pure reactive presentation and user intent dispatch.
 - **Key Modules**:
-  - `GatewayDashboard.tsx`: Renders the multi-card provider grid, real-time lifecycle status badges, resource consumption gauges, and action triggers (Launch, Stop, Force Stop, Switch, Authorize).
+  - `GatewayDashboard.tsx`: Renders the multi-card provider grid, real-time lifecycle status badges, in-app **Install** action for missing providers, resource consumption gauges, and action triggers (Launch, Stop, Force Stop, Switch, Authorize).
   - `UIProvider.tsx`: React context holding application state, settings, discovery snapshots, and polling timers.
-  - `services/gateway.ts`: Strongly typed client wrapper invoking Tauri IPC commands (`list_providers`, `launch_provider`, `stop_provider`, `force_stop_provider`, `switch_provider`, `reconcile_provider_states`, `get_system_resources`, `authorize_managed_provider`, `revoke_managed_provider`).
+  - `services/gateway.ts`: Strongly typed client wrapper invoking Tauri IPC commands (`list_providers`, `launch_provider`, `stop_provider`, `force_stop_provider`, `switch_provider`, `install_provider`, `reconcile_provider_states`, `get_system_resources`, `authorize_managed_provider`, `revoke_managed_provider`).
 - **Architectural Invariant**: The UI never fabricates lifecycle states, never calculates or guesses process termination, never executes shell commands, and never manipulates raw operating system PIDs directly.
 
 ### 3.2. Tauri IPC Boundary (`apps/desktop/src-tauri/src/commands`)
@@ -94,7 +94,8 @@ AI-Hub employs a hybrid native architecture: a lightweight React/TypeScript inte
   - `stop_provider`: Requests graceful shutdown within configured timeout.
   - `force_stop_provider`: Requests immediate termination if allowed by policy.
   - `switch_provider`: Executes coordinated serialized shutdown of active provider followed by launch of target provider.
-  - `discover_providers`: Discovers installed applications across all registered providers.
+  - `discover_providers` / `discover_all_providers`: Discovers installed applications across all registered providers.
+  - `install_provider`: Checks existing installation state first (`AlreadyInstalled` if present) and invokes the active platform installer backend for missing providers.
   - `get_system_resources`: Returns real-time RAM and swap metrics.
   - `authorize_managed_provider`: Explicitly grants managed lifecycle authority over a pre-existing external process.
   - `revoke_managed_provider`: Revokes managed authority over a process.
@@ -124,16 +125,17 @@ AI-Hub employs a hybrid native architecture: a lightweight React/TypeScript inte
 - **Role**: Encapsulates all operating system kernel calls behind the unified `RuntimePlatform` trait.
 - **Implementations**:
   - `WindowsRuntime` (`runtime/windows.rs`): Native Win32 implementation utilizing `CreateToolhelp32Snapshot`, `Process32FirstW`/`Process32NextW`, `OpenProcess`, `GetProcessTimes`, `QueryFullProcessImageNameW`, `EnumWindows`, `PostMessageW(WM_CLOSE)`, `TerminateProcess`, and `GlobalMemoryStatusEx`.
-  - `LinuxRuntime` (`runtime/linux.rs`): Native Linux implementation utilizing `/proc/<PID>/stat`, `/proc/<PID>/cmdline`, POSIX signals (`SIGTERM`, `SIGKILL`), and `/proc/meminfo`.
+  - `LinuxRuntime` (`runtime/linux.rs`): Native Linux implementation utilizing `/proc/<PID>/stat`, `/proc/<PID>/cmdline`, Snap discovery, `.desktop` / AppImage validation, POSIX signals (`SIGTERM`, `SIGKILL`), and `/proc/meminfo`.
 
-### 3.6. Windows Installer Subsystem (`apps/desktop/src-tauri/src/installer` & `bin/installer.rs`)
+### 3.6. Cross-Platform Installer & Linux AppImage Subsystem (`apps/desktop/src-tauri/src/installer` & `bin/`)
 
-- **Role**: Standalone CLI installer delivering interactive and automated deployment of supported desktop AI clients.
+- **Role**: Standalone CLI installer (`ai-hub-installer`) and Linux AppImage bootstrapper (`ai-hub-appimage`) delivering interactive and automated deployment of supported desktop AI clients and AI-Hub itself.
 - **Components**:
-  - `InstallerCatalog`: Source specifications for Microsoft Store packages, direct Google downloads, and community releases.
-  - `SecurityValidator`: Enforces HTTPS port 443, SSRF loopback/private IP blocking, PE executable header verification, Authenticode signature checks, and user consent gates.
-  - `InstallerOrchestrator`: Sequences detection, user selection, installation planning, execution, and launch.
-  - `InstallerUI`: ANSI TrueColor cyberpunk interactive terminal interface.
+  - `InstallerCatalog`: Source specifications for Windows (Microsoft Store, direct Google HTTPS, community GitHub release) and Linux (Snap packages for ChatGPT/Gemini/Grok/Perplexity, official Anthropic signed APT repo for Claude Desktop, and direct HTTPS AppImage for Kimi).
+  - `SecurityValidator`: Enforces HTTPS port 443, SSRF loopback/private IP blocking, PE/ELF64 header verification, Windows Authenticode & Linux GPG fingerprint checks, and scoped third-party consent gates.
+  - `InstallerOrchestrator`: Sequences detection, user selection, installation planning, execution, verification, and non-root GUI launch.
+  - `InstallerUI` (`installer/ui/`): ANSI TrueColor cyberpunk interactive terminal interface with Linux raw-mode CRLF frame normalization (`selection.rs`) and display-width column alignment (`terminal_display_width()`).
+  - `Linux AppImage Bootstrap` (`appimage_bootstrap.rs`, `appimage_state.rs`): Handles first-run terminal spawning, exclusive `install.lock` coordination, `sudo`/`pkexec` elevation strictly for system packages, atomic `~/.local/bin/ai-hub` + `.desktop` + state JSON installation, and direct subsequent GUI launches as the regular user.
 
 ---
 

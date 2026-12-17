@@ -74,7 +74,7 @@ impl InstallerCatalog {
                         store_url: "https://apps.microsoft.com/detail/9NT1R1C2HH7J?hl=en-us&gl=US&ocid=pdpshare".to_string(),
                     }),
                     linux_source: Some(InstallSource::LinuxPackage {
-                        package_name: "chatgpt-desktop".to_string(),
+                        package_name: "chatgpt-desktop-linux".to_string(),
                         method: "snap".to_string(),
                     }),
                     candidate_executables: vec![
@@ -105,7 +105,7 @@ impl InstallerCatalog {
                     }),
                     linux_source: Some(InstallSource::LinuxPackage {
                         package_name: "claude-desktop".to_string(),
-                        method: "snap".to_string(),
+                        method: "apt".to_string(),
                     }),
                     candidate_executables: vec![
                         "Claude.exe".to_string(),
@@ -174,7 +174,7 @@ impl InstallerCatalog {
                     }),
                     linux_source: Some(InstallSource::LinuxPackage {
                         package_name: "grok-desktop".to_string(),
-                        method: "deb".to_string(),
+                        method: "snap:edge".to_string(),
                     }),
                     candidate_executables: vec![
                         "Grok.exe".to_string(),
@@ -226,9 +226,17 @@ impl InstallerCatalog {
                         product_id: "XPDDSNJVV005GV".to_string(),
                         store_url: "https://apps.microsoft.com/detail/XPDDSNJVV005GV?hl=en-us&gl=US&ocid=pdpshare".to_string(),
                     }),
-                    linux_source: Some(InstallSource::LinuxPackage {
-                        package_name: "kimi-desktop".to_string(),
-                        method: "snap".to_string(),
+                    linux_source: Some(InstallSource::DirectDownload {
+                        url: "https://github.com/bigjoe420/kimi-desktop-linux/releases/download/v0.1.4/Kimi_0.1.4_amd64.AppImage".to_string(),
+                        allowed_hosts: vec![
+                            "github.com".to_string(),
+                            "objects.githubusercontent.com".to_string(),
+                            "github-releases.githubusercontent.com".to_string(),
+                            "release-assets.githubusercontent.com".to_string(),
+                        ],
+                        expected_filename: "Kimi_0.1.4_amd64.AppImage".to_string(),
+                        publisher_name: Some("bigjoe420".to_string()),
+                        is_third_party: true,
                     }),
                     candidate_executables: vec![
                         "kimi.exe".to_string(),

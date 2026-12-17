@@ -15,6 +15,7 @@ import {
   XCircle,
   Info,
   ArrowRightLeft,
+  Download,
 } from 'lucide-react';
 import './GatewayDashboard.css';
 
@@ -27,6 +28,10 @@ export function GatewayDashboard() {
     discoverySnapshot,
     systemResources,
     isScanning,
+    isInstalling,
+    installingProviderId,
+    lastInstallOutcome,
+    clearInstallOutcome,
     isLaunching,
     launchingProviderId,
     isStopping,
@@ -37,6 +42,7 @@ export function GatewayDashboard() {
     clearSwitchError,
     lastLaunchResult,
     scanApplications,
+    installProvider,
     launchProvider,
     stopProvider,
     forceStopProvider,
@@ -65,7 +71,7 @@ export function GatewayDashboard() {
   });
   const otherRunningProviders = runningProviders.filter((p) => p.id !== selectedProvider);
   const isAnyStopping = Object.values(isStopping).some(Boolean);
-  const isBusy = isLaunching || isSwitching || isAnyStopping || isScanning;
+  const isBusy = isLaunching || isSwitching || isInstalling || isAnyStopping || isScanning;
 
   const handleLaunch = async () => {
     setActionError(null);
@@ -102,6 +108,31 @@ export function GatewayDashboard() {
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const runInstallForProvider = async (providerId: ProviderId) => {
+    setActionError(null);
+    clearSwitchError();
+    clearInstallOutcome();
+
+    try {
+      const outcome = await installProvider(providerId, true);
+      if (outcome.status === 'Failed' || outcome.status === 'SkippedByUser') {
+        setActionError(outcome.message);
+      }
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleInstall = async () => {
+    await runInstallForProvider(selectedProvider);
+  };
+
+  const handleCardInstall = async (e: React.MouseEvent, providerId: ProviderId) => {
+    e.stopPropagation();
+    setSelectedProvider(providerId);
+    await runInstallForProvider(providerId);
   };
 
   const handleSwitchRequest = (targetId: ProviderId) => {
@@ -232,7 +263,15 @@ export function GatewayDashboard() {
             {discoveryResult?.status === 'confirmed' ? (
               <span className="status-pill installed">
                 <span className="status-indicator-dot" />
-                {discoveryResult?.source === 'windows_app' ? 'Detected (Windows)' : discoveryResult?.source === 'snap' ? 'Detected (Snap)' : 'Detected'}
+                {discoveryResult?.source === 'windows_app'
+                  ? 'Detected (Windows)'
+                  : discoveryResult?.source === 'snap'
+                  ? 'Detected (Snap)'
+                  : discoveryResult?.source === 'desktop_entry'
+                  ? 'Detected (Desktop App)'
+                  : discoveryResult?.source === 'app_image'
+                  ? 'Detected (AppImage)'
+                  : 'Detected'}
               </span>
             ) : discoveryResult?.status === 'ambiguous' ? (
               <span className="status-pill ambiguous" title={discoveryResult.details || undefined}>
@@ -379,7 +418,15 @@ export function GatewayDashboard() {
                       </span>
                     )}
                     <span className="discovery-meta-badge">
-                      Source: <strong>{discoveryResult?.source === 'windows_app' ? 'Windows App' : discoveryResult?.source || 'Native Application'}</strong>
+                      Source: <strong>{
+                        discoveryResult?.source === 'windows_app'
+                          ? 'Windows App'
+                          : discoveryResult?.source === 'desktop_entry'
+                          ? 'Desktop App'
+                          : discoveryResult?.source === 'app_image'
+                          ? 'AppImage'
+                          : discoveryResult?.source || 'Native Application'
+                      }</strong>
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
@@ -710,11 +757,65 @@ export function GatewayDashboard() {
                   </span>
                 </div>
               ) : (
-                <div className="not-installed-box">
-                  <Info size={16} />
-                  <span>
-                    No native desktop application or Snap package detected for {providerMeta.name} on this system.
-                  </span>
+                <>
+                  <div className="not-installed-box">
+                    <Info size={16} />
+                    <span>
+                      No native desktop application or Snap package detected for {providerMeta.name} on this system.
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', marginTop: '12px' }}>
+                    <button
+                      type="button"
+                      className="launch-btn primary"
+                      onClick={handleInstall}
+                      disabled={isBusy}
+                      data-testid={`install-primary-btn-${selectedProvider}`}
+                      style={{ backgroundColor: providerMeta.color }}
+                    >
+                      {isInstalling && installingProviderId === selectedProvider ? (
+                        <>
+                          <RefreshCw size={15} className="spinning" />
+                          <span>Installing {providerMeta.name}…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download size={16} />
+                          <span>Install {providerMeta.name}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
+              {lastInstallOutcome && lastInstallOutcome.provider_id === selectedProvider && (
+                <div
+                  className={`launch-feedback-banner ${
+                    lastInstallOutcome.status === 'Success'
+                      ? 'running'
+                      : lastInstallOutcome.status === 'AlreadyInstalled'
+                      ? 'already_running'
+                      : 'rejected'
+                  }`}
+                  data-testid={`install-outcome-banner-${selectedProvider}`}
+                >
+                  {lastInstallOutcome.status === 'Success' ? (
+                    <CheckCircle2 size={16} />
+                  ) : lastInstallOutcome.status === 'AlreadyInstalled' ? (
+                    <Info size={16} />
+                  ) : (
+                    <AlertCircle size={16} />
+                  )}
+                  <div>
+                    <div className="launch-feedback-title">
+                      {lastInstallOutcome.status === 'Success'
+                        ? `Installed ${lastInstallOutcome.display_name}`
+                        : lastInstallOutcome.status === 'AlreadyInstalled'
+                        ? `${lastInstallOutcome.display_name} Already Installed`
+                        : `Install ${lastInstallOutcome.status}`}
+                    </div>
+                    <div className="launch-feedback-desc">{lastInstallOutcome.message}</div>
+                  </div>
                 </div>
               )}
             </div>
@@ -808,10 +909,16 @@ export function GatewayDashboard() {
                 (pState?.lifecycle_state === 'error' && pState?.process != null);
               const cardInstalled = pState?.lifecycle_state === 'installed' || cardConfirmed || cardRunning;
               const isThisLaunching = isLaunching && launchingProviderId === p.id;
+              const isThisInstalling = isInstalling && installingProviderId === p.id;
               const isThisSwitching = isSwitching && switchingTargetId === p.id;
               const isOldStopping = isSwitching && cardRunning && switchingTargetId !== p.id;
               const otherRunningForCard = runningProviders.filter((rp) => rp.id !== p.id);
-              const isSwitchAction = !cardRunning && runtimeSettings.resource_saver_mode && otherRunningForCard.length > 0;
+              const isSwitchAction =
+                cardInstalled &&
+                !cardAmbiguous &&
+                !cardRunning &&
+                runtimeSettings.resource_saver_mode &&
+                otherRunningForCard.length > 0;
               const isLaunchDisabled = isBusy || !cardInstalled || cardAmbiguous;
 
               return (
@@ -834,12 +941,35 @@ export function GatewayDashboard() {
                     <div className="fleet-name-wrap">
                       <span className="fleet-name">{p.name}</span>
                       <span className="fleet-vendor">
-                        {disc?.version ? `v${disc.version} • ${disc.source === 'windows_app' ? 'Windows' : 'Snap'}` : p.description}
+                        {disc?.version
+                          ? `v${disc.version} • ${
+                              disc.source === 'windows_app'
+                                ? 'Windows'
+                                : disc.source === 'snap'
+                                ? 'Snap'
+                                : disc.source === 'app_image'
+                                ? 'AppImage'
+                                : disc.source === 'desktop_entry'
+                                ? 'Desktop App'
+                                : 'Native'
+                            }`
+                          : p.description}
                       </span>
                     </div>
                     <div className="fleet-badge-wrap">
                       {disc?.status === 'confirmed' ? (
-                        <span className="fleet-installed-tag" title={disc.source === 'windows_app' ? `Confirmed Windows App: ${disc.matched_package}` : `Confirmed Snap: ${disc.matched_package}`}>
+                        <span
+                          className="fleet-installed-tag"
+                          title={
+                            disc.source === 'windows_app'
+                              ? `Confirmed Windows App: ${disc.matched_package}`
+                              : disc.source === 'snap'
+                              ? `Confirmed Snap: ${disc.matched_package}`
+                              : disc.source === 'app_image'
+                              ? `Confirmed AppImage: ${disc.matched_package}`
+                              : `Confirmed Desktop App: ${disc.matched_package}`
+                          }
+                        >
                           <CheckCircle2 size={13} />
                           <span>Detected</span>
                         </span>
@@ -896,6 +1026,27 @@ export function GatewayDashboard() {
                             <>
                               <ArrowRightLeft size={13} />
                               <span>Switch to {p.name}</span>
+                            </>
+                          )}
+                        </button>
+                      ) : !cardInstalled && !cardAmbiguous ? (
+                        <button
+                          type="button"
+                          className="fleet-launch-btn install"
+                          onClick={(e) => handleCardInstall(e, p.id)}
+                          disabled={isBusy}
+                          data-testid={`install-btn-${p.id}`}
+                          title={isThisInstalling ? `Installing ${p.name}…` : `Install ${p.name}`}
+                        >
+                          {isThisInstalling ? (
+                            <>
+                              <RefreshCw size={13} className="spinning" />
+                              <span>Installing…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Download size={13} />
+                              <span>Install {p.name}</span>
                             </>
                           )}
                         </button>

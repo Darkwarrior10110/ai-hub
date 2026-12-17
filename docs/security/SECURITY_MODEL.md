@@ -6,7 +6,7 @@ This document provides an in-depth analysis of AI-Hub's security architecture, t
 
 ## 1. System Trust Boundaries
 
-AI-Hub operates as an unprivileged, user-space native application. It does not require administrative privileges (UAC elevation or root access) for its standard lifecycle management operations.
+AI-Hub operates as an unprivileged, user-space native application. It does not require administrative privileges (UAC elevation or root access) for its standard lifecycle management operations. On Linux, `ai-hub-appimage` explicitly refuses execution as `root` (`effective_uid == 0`), isolates any required privilege escalation (`sudo` or `pkexec`) strictly to system package operations (`apt` / `snap`), and always launches the desktop GUI as the regular logged-in user.
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
@@ -63,20 +63,21 @@ AI-Hub operates as an unprivileged, user-space native application. It does not r
   4. **Domain Whitelisting**: Hosts must match explicit vendor domain patterns (`gemini.google`, `dl.google.com`, `objects.githubusercontent.com`).
   5. **Redirect Bound**: Redirect chains are bounded to a maximum of 5 hops; protocol downgrades (HTTPS -> HTTP) are aborted.
 
-### 2.4. Malicious Executable Disguise & Truncation (Threat: Medium)
+### 2.4. Malicious Executable Disguise, GPG & ELF Integrity (Threat: Medium)
 
-- **Threat**: A captive portal, proxy, or server error could return an HTML login page or truncated payload with an `.exe` file extension. Executing such a file could cause crashes or execute arbitrary script tags.
+- **Threat**: A captive portal, proxy, or compromised mirror could return an HTML login page, truncated payload, mismatched architecture, or tampered package.
 - **Mitigation**:
-  1. **Minimum Size Threshold**: Files smaller than 1 MB are rejected for desktop application payloads.
-  2. **PE Header Validation**: AI-Hub inspects the binary's initial 64 bytes for the DOS `MZ` magic signature, parses the `e_lfanew` offset, and validates the `PE\0\0` signature and machine architecture type (`IMAGE_FILE_MACHINE_AMD64`, `IMAGE_FILE_MACHINE_I386`, `IMAGE_FILE_MACHINE_ARM64`).
-  3. Files starting with `<!DOCTYPE`, `<html>`, or JSON error payloads are detected and rejected.
+  1. **Minimum Size Threshold**: Downloaded desktop client payloads smaller than 1 MB (10 MB for Linux AppImages such as Kimi) are rejected.
+  2. **Windows PE Header Validation**: AI-Hub inspects Windows installers for the DOS `MZ` signature, valid `e_lfanew` offset, `PE\0\0` signature, machine architecture (`IMAGE_FILE_MACHINE_AMD64`, `IMAGE_FILE_MACHINE_I386`, `IMAGE_FILE_MACHINE_ARM64`), and Authenticode trust where configured.
+  3. **Linux GPG Pinning & ELF64 AppImage Validation**: Official Anthropic Claude Desktop APT configuration verifies the downloaded key against fingerprint `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`; Linux AppImage downloads (Kimi) verify ELF64 `x86_64` and Type-2 AppImage (`AI\x02`) structure prior to installation.
+  4. HTML (`<!DOCTYPE`, `<html>`) and JSON error payloads are detected and rejected.
 
 ### 2.5. Unverified Third-Party Code Execution (Threat: Medium)
 
-- **Threat**: Certain community AI distributions (such as Grok Desktop by AnRkey) are distributed through GitHub Releases rather than corporate Microsoft Store or Authenticode-signed Google channels.
+- **Threat**: Certain community AI distributions (such as Grok Desktop by AnRkey on Windows, Grok `--edge` Snap, or Kimi `bigjoe420/kimi-desktop-linux` AppImage on Linux) are maintained outside corporate Microsoft Store / Authenticode / vendor APT channels.
 - **Mitigation**:
-  1. AI-Hub requires **explicit, provider-scoped user consent** before executing third-party distributions (`--confirm-unverified=grok` or interactive prompt).
-  2. Consent is provider-specific: granting consent for Grok does not authorize unverified downloads for other providers.
+  1. AI-Hub requires **explicit, provider-scoped user consent** before executing third-party direct downloads (`--confirm-unverified=grok` / `--confirm-unverified=kimi` or interactive confirmation).
+  2. Consent is provider-specific: granting consent for one provider does not authorize unverified downloads for others.
 
 ---
 
@@ -85,4 +86,4 @@ AI-Hub operates as an unprivileged, user-space native application. It does not r
 1. **Zero Credential Collection**: AI-Hub never requests, handles, or persists API keys, passwords, or session tokens for OpenAI, Anthropic, Google, xAI, Perplexity, or Moonshot.
 2. **Zero Prompt Interception**: AI-Hub is a process gateway, not an LLM proxy. It never reads user chat prompts, responses, or document attachments.
 3. **Zero Telemetry**: AI-Hub does not include analytics trackers, telemetry beacons, user tracking cookies, or automatic memory dump uploaders.
-4. **Local Data Storage**: All configuration and authorization state resides exclusively on the user's local disk (`%LOCALAPPDATA%\ai-hub` on Windows, `~/.config/ai-hub` on Linux).
+4. **Local Data Storage**: All configuration, authorization state, and Linux AppImage installation metadata reside exclusively on the user's local disk (`%LOCALAPPDATA%\ai-hub` on Windows; `~/.config/ai-hub`, `~/.local/state/ai-hub`, `~/.local/bin/ai-hub`, and `~/.local/share/ai-hub` on Linux).

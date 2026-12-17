@@ -67,6 +67,21 @@ export interface ResourceSnapshot {
   timestamp_ms: number;
 }
 
+export type InstallStatus =
+  | 'AlreadyInstalled'
+  | 'Success'
+  | 'Failed'
+  | 'SkippedByUser'
+  | 'PendingUserAction';
+
+export interface ProviderInstallOutcome {
+  provider_id: ProviderId;
+  display_name: string;
+  status: InstallStatus;
+  message: string;
+  installed_location?: string | null;
+}
+
 export interface ManagedApplication {
   provider_id: ProviderId;
   lifecycle_state: ApplicationLifecycleState;
@@ -167,12 +182,12 @@ export const gatewayService = {
   async listProviders(): Promise<ProviderDefinition[]> {
     if (!isTauriAvailable()) {
       return [
-        { id: 'chatgpt', name: 'ChatGPT', description: 'OpenAI ChatGPT desktop application', vendor: 'OpenAI', accent_color: '#10a37f', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['chatgpt-desktop'], candidate_desktop_ids: ['chatgpt-desktop_chatgpt-desktop.desktop'], candidate_executables: ['/snap/bin/chatgpt-desktop'] },
+        { id: 'chatgpt', name: 'ChatGPT', description: 'OpenAI ChatGPT desktop application', vendor: 'OpenAI', accent_color: '#10a37f', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['chatgpt-desktop-linux', 'chatgpt-desktop'], candidate_desktop_ids: ['chatgpt-desktop-linux_chatgpt-desktop-linux.desktop', 'chatgpt-desktop_chatgpt-desktop.desktop'], candidate_executables: ['/snap/bin/chatgpt-desktop'] },
         { id: 'gemini', name: 'Gemini', description: 'Google Gemini desktop application', vendor: 'Google', accent_color: '#4285f4', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['gemini-desktop'], candidate_desktop_ids: ['gemini-desktop_gemini-desktop.desktop'], candidate_executables: ['/snap/bin/gemini-desktop'] },
-        { id: 'claude', name: 'Claude', description: 'Anthropic Claude desktop application', vendor: 'Anthropic', accent_color: '#d97706', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['claude-desktop'], candidate_desktop_ids: ['claude.desktop'], candidate_executables: ['claude-desktop'] },
-        { id: 'grok', name: 'Grok', description: 'xAI Grok desktop application', vendor: 'xAI', accent_color: '#1d9bf0', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['grok-desktop'], candidate_desktop_ids: ['grok.desktop'], candidate_executables: ['grok'] },
-        { id: 'perplexity', name: 'Perplexity', description: 'Perplexity AI desktop application', vendor: 'Perplexity AI', accent_color: '#20b2aa', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['perplexity-desktop'], candidate_desktop_ids: ['perplexity.desktop'], candidate_executables: ['perplexity'] },
-        { id: 'kimi', name: 'Kimi', description: 'Moonshot AI Kimi desktop application', vendor: 'Moonshot AI', accent_color: '#7c3aed', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['kimi-desktop'], candidate_desktop_ids: ['kimi.desktop'], candidate_executables: ['kimi'] },
+        { id: 'claude', name: 'Claude', description: 'Anthropic Claude desktop application', vendor: 'Anthropic', accent_color: '#d97706', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['claude-desktop'], candidate_desktop_ids: ['com.anthropic.Claude.desktop', 'claude-desktop.desktop', 'claude.desktop'], candidate_executables: ['claude-desktop'] },
+        { id: 'grok', name: 'Grok', description: 'xAI Grok desktop application', vendor: 'xAI', accent_color: '#1d9bf0', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['grok-desktop'], candidate_desktop_ids: ['grok-desktop_grok-desktop.desktop', 'grok.desktop'], candidate_executables: ['grok-desktop'] },
+        { id: 'perplexity', name: 'Perplexity', description: 'Perplexity AI desktop application', vendor: 'Perplexity AI', accent_color: '#20b2aa', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['perplexity-desktop'], candidate_desktop_ids: ['perplexity-desktop_perplexity-desktop.desktop', 'perplexity.desktop'], candidate_executables: ['perplexity-desktop'] },
+        { id: 'kimi', name: 'Kimi', description: 'Moonshot AI Kimi desktop application', vendor: 'Moonshot AI', accent_color: '#7c3aed', supported_platforms: ['linux', 'windows', 'macos'], candidate_snap_names: ['kimi-desktop'], candidate_desktop_ids: ['ai-hub-kimi.desktop', 'kimi-desktop-linux.desktop', 'kimi.desktop'], candidate_executables: ['kimi-desktop-linux'] },
       ];
     }
     return invoke<ProviderDefinition[]>('list_providers');
@@ -243,6 +258,19 @@ export const gatewayService = {
       };
     }
     return invoke<DiscoverySnapshot>('discover_all_providers');
+  },
+
+  async installProvider(
+    providerId: ProviderId,
+    confirmThirdParty = false
+  ): Promise<ProviderInstallOutcome> {
+    if (!isTauriAvailable()) {
+      throw new Error('Installing external desktop applications requires the native Tauri runtime');
+    }
+    return invoke<ProviderInstallOutcome>('install_provider', {
+      providerId,
+      confirmThirdParty,
+    });
   },
 
   async launchProvider(providerId: ProviderId): Promise<LaunchResult> {

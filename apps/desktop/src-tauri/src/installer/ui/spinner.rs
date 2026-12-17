@@ -13,6 +13,39 @@ use std::{
 
 const BRAILLE_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+static PAUSE_SPINNER_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+/// Temporarily suspends spinner ANSI redraws (for example while sudo prompts on TTY).
+pub fn pause_spinner_output() {
+    PAUSE_SPINNER_OUTPUT.store(true, Ordering::SeqCst);
+}
+
+/// Resumes spinner redraws after interactive prompt finishes.
+pub fn resume_spinner_output() {
+    PAUSE_SPINNER_OUTPUT.store(false, Ordering::SeqCst);
+}
+
+pub struct SpinnerPauseGuard;
+
+impl SpinnerPauseGuard {
+    pub fn new() -> Self {
+        pause_spinner_output();
+        Self
+    }
+}
+
+impl Default for SpinnerPauseGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for SpinnerPauseGuard {
+    fn drop(&mut self) {
+        resume_spinner_output();
+    }
+}
+
 pub struct CyberSpinner {
     running: Arc<AtomicBool>,
     message: Arc<Mutex<String>>,
@@ -36,7 +69,19 @@ impl CyberSpinner {
 
             handle = Some(thread::spawn(move || {
                 let mut frame_idx = 0;
+                let mut cleared_for_pause = false;
                 while r_flag.load(Ordering::Relaxed) {
+                    if PAUSE_SPINNER_OUTPUT.load(Ordering::SeqCst) {
+                        if !cleared_for_pause {
+                            print!("\r\x1b[K");
+                            let _ = io::stdout().flush();
+                            cleared_for_pause = true;
+                        }
+                        thread::sleep(Duration::from_millis(80));
+                        continue;
+                    }
+                    cleared_for_pause = false;
+
                     let frame = BRAILLE_FRAMES[frame_idx % BRAILLE_FRAMES.len()];
                     frame_idx = frame_idx.wrapping_add(1);
 

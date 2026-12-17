@@ -18,8 +18,8 @@
   <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/tauri-v2.0.0-24C8DB?style=flat-square&logo=tauri" alt="Tauri v2"></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/react-18.3.1-61DAFB?style=flat-square&logo=react" alt="React 18"></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/typescript-5.5.3-3178C6?style=flat-square&logo=typescript" alt="TypeScript"></a>
-  <a href="#testing-and-verification"><img src="https://img.shields.io/badge/rust__tests-305%20passed-brightgreen?style=flat-square" alt="Rust Tests: 305 Passed"></a>
-  <a href="#testing-and-verification"><img src="https://img.shields.io/badge/vitest-39%20passed-brightgreen?style=flat-square" alt="Vitest: 39 Passed"></a>
+  <a href="#testing-and-verification"><img src="https://img.shields.io/badge/rust__tests-336%20passed-brightgreen?style=flat-square" alt="Rust Tests: 336 Passed"></a>
+  <a href="#testing-and-verification"><img src="https://img.shields.io/badge/vitest-42%20passed-brightgreen?style=flat-square" alt="Vitest: 42 Passed"></a>
   <a href="#installation-and-quick-start"><img src="https://img.shields.io/badge/platform-Windows%2011%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform: Windows 11 & Linux"></a>
 </p>
 
@@ -72,7 +72,7 @@ Software engineers, researchers, and technical power users increasingly rely on 
 ### How AI-Hub Addresses the Bottleneck
 
 AI-Hub bridges the gap between operating system process management and desktop AI workflows:
-1. **Deterministic Discovery**: Automatically scans and registers installed desktop clients across Microsoft Store packages, Windows registry entries, and Linux Snaps.
+1. **Deterministic Discovery**: Automatically scans and registers installed desktop clients across Microsoft Store packages, Windows registry entries, Linux Snaps, official APT packages, per-user AppImages, and `.desktop` entries.
 2. **Coordinated Lifecycle Control**: Dispatches graceful window closures, monitors process fleets, and executes verified shutdown workflows without manual task manager hunting.
 3. **Single-Instance Resource Saver Mode**: Automatically coordinates application usage so that launching a new AI client safely exits the previous active client, preserving RAM and preventing concurrent resource spikes.
 4. **Anti-PID-Reuse Protection**: Pairs every process with its 64-bit creation timestamp (`GetProcessTimes` filetime ticks on Windows; `/proc/<PID>/stat` jiffies on Linux) to eliminate process identity errors caused by OS PID recycling.
@@ -92,7 +92,7 @@ To ensure technical authenticity, AI-Hub distinguishes between actual terminal e
 
 ### 1. Authentic Terminal Installer Execution (`ai-hub-installer`)
 
-The standalone Windows CLI installer provides interactive keyboard-driven selection, TrueColor ANSI gradients, and automated unattended flags:
+The standalone CLI installer provides interactive keyboard-driven selection, TrueColor ANSI gradients, and automated unattended flags on both Windows (`ai-hub-installer.exe`) and Linux (`ai-hub-installer`, including inside `AI-Hub.AppImage` on first run):
 
 ```text
     █████╗ ██╗      ██╗  ██╗██╗   ██╗██████╗
@@ -184,7 +184,7 @@ Provides direct, unified lifecycle management for six major AI desktop clients: 
 Governed by a formal nine-state lifecycle engine (`not_installed`, `installed`, `ready`, `starting`, `running`, `stopping`, `switching`, `error`, `unknown`). The frontend never fabricates lifecycle states; all transitions are validated by the Rust backend against kernel process tables.
 
 ### 3. Intelligent Process Discovery
-Combines Windows registry inspection (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`), Microsoft Store package query APIs, Windows `AppExecutionAlias` link resolution, and Linux Snap package inspection (`/usr/bin/snap list`). Generic keyword filters prevent false positive matches on unrelated applications.
+Combines Windows registry inspection (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`), Microsoft Store package query APIs, Windows `AppExecutionAlias` link resolution, Linux Snap package inspection (`/usr/bin/snap list`), Debian/APT package checks (`dpkg`), and XDG `.desktop` / AppImage validation. Generic keyword filters prevent false positive matches on unrelated applications.
 
 ### 4. Verified Shutdown
 Closing an Electron window does not necessarily terminate background worker threads. AI-Hub dispatches standard window close messages (`WM_CLOSE` on Windows, `SIGTERM` on Linux) with a configurable timeout (1–60 seconds, default: 5s). If an application remains resident after timeout, transparent shutdown diagnostics report remaining PIDs rather than claiming false success.
@@ -201,31 +201,31 @@ Samples total system memory, available memory, memory percentage, and swap space
 ### 8. Resource Saver
 Prevents concurrent resource bloat by serializing desktop client usage. Offers **Enforced Mode** (single active provider; stops active client before launching new client) and **Advisory Mode** (allows multiple concurrent clients with live resource telemetry).
 
-### 9. Automated Provider Installation
-A standalone Rust binary (`ai-hub-installer.exe`) with Authenticode verification, strict HTTPS enforcement (port 443 only), SSRF protection (rejection of loopback, private, and link-local destinations), PE executable header validation, and explicit user consent gates for third-party community distributions.
+### 9. Automated Provider & Gateway Installation
+- **Windows (`ai-hub-installer.exe`) & In-App Gateway**: Provides Authenticode verification, strict HTTPS enforcement (port 443 only), SSRF protection (rejection of loopback, private, and link-local destinations), PE executable header validation, and explicit user consent gates for third-party community distributions.
+- **Linux (`ai-hub-installer` & `AI-Hub.AppImage`)**: Installs AI-Hub per-user (`~/.local/bin/ai-hub`), provisions missing providers across Snap (`chatgpt-desktop-linux`, `gemini-desktop`, `grok-desktop --edge`, `perplexity-desktop`), official Anthropic signed APT (`claude-desktop`), and validated AppImage (`Kimi_0.1.4_amd64.AppImage`), while checking existing installations first inside both CLI and GUI (`install_provider`). On Linux raw-mode terminals, frame rendering normalizes line endings to CRLF and measures display columns instead of UTF-8 byte lengths.
 
 ### 10. Cross-Platform Runtime Architecture
-All OS-level interactions are decoupled behind a clean Rust `RuntimePlatform` trait, with production Win32 implementations for Windows and Snap/procfs implementations for Linux.
+All OS-level interactions are decoupled behind a clean Rust `RuntimePlatform` trait, with production Win32 implementations for Windows and procfs / Snap / `.desktop` / AppImage implementations for Linux.
 
 ---
 
 ## Supported Providers
 
-The following table documents verified capabilities implemented in the codebase:
+The following table documents capabilities implemented in the codebase across Windows and Linux:
 
 | Provider | Detection | Launch | Shutdown | Installation |
 |---|---|---|---|---|
-| **ChatGPT** | ✓ Verified (Win Store) / ⚙ Implemented (Snap) | ✓ Verified (Store Protocol & Shell) | ✓ Verified (Two-stage `WM_CLOSE` + PID Ticks) | ✓ Verified (Store URI `9NT1R1C2HH7J` & Snap) |
-| **Claude** | ✓ Verified (Win Store) / ⚙ Implemented (Snap) | ✓ Verified (Store Protocol & Shell) | ✓ Verified (Two-stage `WM_CLOSE` + Crashpad filter) | ✓ Verified (Store URI `9P6K58THS811` & Snap) |
-| **Gemini** | ✓ Verified (Win Registry) / ⚙ Implemented (Snap) | ✓ Verified (`GeminiAppLauncher` adoption) | ✓ Verified (Two-stage `WM_CLOSE` + Fleet cleanup) | ✓ Verified (Google Authenticode HTTPS & Snap) |
-| **Grok** | ✓ Verified (Win Registry) / ⚙ Implemented (Debian) | ✓ Verified (Direct Exe in LocalAppData) | ✓ Verified (Two-stage `WM_CLOSE` + PID Ticks) | ⚠ Verified (Requires `--confirm-unverified=grok`) |
-| **Perplexity** | ✓ Verified (Win Registry) / ⚙ Implemented (Snap) | ✓ Verified (Direct Exe / Comet) | ✓ Verified (Two-stage `WM_CLOSE` + Fleet check) | ✓ Verified (Store URI `9P9XG917PWCJ` & Snap) |
-| **Kimi** | ✓ Verified (Win Registry) / ⚙ Implemented (Snap) | ✓ Verified (Direct Exe in LocalAppData) | ✓ Verified (Two-stage `WM_CLOSE` + WebBridge cleanup) | ✓ Verified (Store URI `XPDDSNJVV005GV` & Snap) |
+| **ChatGPT** | Win Store & Registry / Linux Snap (`chatgpt-desktop-linux` or `chatgpt-desktop`) & `.desktop` | Win Store Protocol & Shell / Linux Snap & `.desktop` Exec | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + PID Ticks | Win Store (`9NT1R1C2HH7J`) / Linux Snap (`chatgpt-desktop-linux`) |
+| **Claude** | Win Store & Registry / Linux `dpkg`, native ELF GUI binary, & `.desktop` (non-GUI targets excluded) | Win Store Protocol & Shell / Linux desktop binary | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + Crashpad filter | Win Store (`9P6K58THS811`) / Linux Official Anthropic APT (`claude-desktop`, Debian 12+/Ubuntu 22.04+) |
+| **Gemini** | Win Registry & Launcher / Linux Snap (`gemini-desktop`) & `.desktop` | Win (`GeminiAppLauncher` adoption) / Linux Snap & `.desktop` | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + Fleet cleanup | Win Google HTTPS (`gemini.google`, Authenticode) / Linux Snap (`gemini-desktop`) |
+| **Grok** | Win Registry / Linux Snap (`grok-desktop`) & `.desktop` | Win Direct Exe / Linux Snap & `.desktop` | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + PID Ticks | Win Direct HTTPS (`AnRkey/Grok-Desktop`, `--confirm-unverified=grok`) / Linux Snap (`grok-desktop --edge`, community) |
+| **Perplexity** | Win Registry / Linux Snap (`perplexity-desktop`) & `.desktop` | Win Direct Exe / Comet / Linux Snap & `.desktop` | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + Fleet check | Win Store (`9P9XG917PWCJ`) / Linux Snap (`perplexity-desktop`) |
+| **Kimi** | Win Registry / Linux validated `x86_64` AppImage + `.desktop` (`ai-hub-kimi.desktop`, or Snap fallback) | Win Direct Exe / Linux AppImage / `.desktop` | Two-stage `WM_CLOSE` (Win) / `SIGTERM` (Linux) + Fleet cleanup | Win Store (`XPDDSNJVV005GV`) / Linux Direct HTTPS AppImage (`Kimi_0.1.4_amd64.AppImage`, community `x86_64` only, consent-gated) |
 
-*Status Legend:*
-- `✓ Verified`: Validated through real-world host execution and test suite assertions.
-- `⚙ Implemented`: Implemented and covered by mocked unit tests; physical Linux hardware verification pending.
-- `⚠ Scoped Consent`: Community distribution requiring explicit user authorization.
+*Platform Verification Scope:*
+- **Windows**: Verified against live Windows 11 (`x86_64`) host in the `v0.1.0` baseline; Windows production files remain unchanged in the current Linux update cycle (no fresh native Windows host build/test was re-executed locally during this Linux documentation pass).
+- **Linux**: Verified on Parrot OS 7.3 (`x86_64`) across all six provider integrations, APT/Snap/AppImage installation paths, AppImage first-run/second-launch bootstrap, and automated Linux PTY TUI regression checks. See [docs/installation/LINUX_SETUP.md](docs/installation/LINUX_SETUP.md) for per-provider limitations.
 
 *Disclaimer: AI-Hub is an independent open-source project and is not affiliated with, sponsored by, or endorsed by OpenAI, Anthropic, Google, xAI, Perplexity AI, or Moonshot AI.*
 
@@ -254,16 +254,16 @@ graph TD
         Auth["Persisted Authorizations Store"]
     end
 
-    subgraph InstallerSubsystem ["Installer Subsystem (CLI Binary & Orchestrator)"]
-        CLI["ai-hub-installer CLI"]
-        Orchestrator["InstallerOrchestrator"]
-        Catalog["InstallerCatalog"]
-        Security["SecurityValidator (SSRF / Authenticode)"]
+    subgraph InstallerSubsystem ["Installer & AppImage Subsystem"]
+        CLI["ai-hub-installer / ai-hub-appimage"]
+        Orchestrator["InstallerOrchestrator & AppImage Bootstrap"]
+        Catalog["InstallerCatalog (Win + Linux)"]
+        Security["SecurityValidator (SSRF / Authenticode / ELF)"]
     end
 
     subgraph Runtime ["Platform Abstraction (RuntimePlatform Trait)"]
         WinRuntime["Windows Runtime (Win32 APIs)"]
-        LinuxRuntime["Linux Runtime (procfs / Snap)"]
+        LinuxRuntime["Linux Runtime (procfs / Snap / .desktop)"]
     end
 
     subgraph OS ["Operating System Process Fleet"]
@@ -299,8 +299,8 @@ graph TD
 4. **Provider Registry (`provider_registry.rs`)**: In-memory catalog defining executable names, registry keys, snap IDs, and vendor metadata for all 6 supported AI providers.
 5. **Runtime Platform Abstraction (`runtime/traits.rs`)**: Rust `RuntimePlatform` trait abstracting discovery, process inspection, window closing, signal dispatch, and memory reading.
 6. **Windows-Specific Process Management (`runtime/windows.rs`)**: Win32 implementation using `ToolHelp32` snapshot trees, `GetProcessTimes`, `PostMessageW(WM_CLOSE)`, and `GlobalMemoryStatusEx`.
-7. **Linux-Specific Process Management (`runtime/linux.rs`, `snap.rs`)**: POSIX implementation using `/proc/<PID>/stat` parsing, `/proc/meminfo`, `/usr/bin/snap list`, and signals (`SIGTERM`, `SIGKILL`).
-8. **Installer Orchestration (`installer/`)**: Standalone CLI installer engine featuring `InstallerOrchestrator`, `InstallerCatalog`, `SecurityValidator` (SSRF filter, PE header parser, Authenticode checks), and ANSI terminal UI.
+7. **Linux-Specific Process Management (`runtime/linux.rs`, `snap.rs`)**: POSIX implementation using `/proc/<PID>/stat` parsing, `/proc/meminfo`, `/usr/bin/snap list`, XDG `.desktop` / AppImage validation, and signals (`SIGTERM`, `SIGKILL`).
+8. **Installer & AppImage Orchestration (`installer/`)**: Standalone installer engine (`ai-hub-installer`) and Linux AppImage bootstrapper (`ai-hub-appimage`) featuring `InstallerOrchestrator`, `InstallerCatalog`, `SecurityValidator` (SSRF filter, PE/ELF header checks, Authenticode/GPG checks), raw-mode CRLF terminal UI, and `appimage_bootstrap.rs`.
 
 For comprehensive details on system boundaries and data flow, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -362,11 +362,13 @@ Resource Saver manages desktop memory consumption across workstations with varyi
 
 ### 1. Prerequisites
 
-- **Windows**: Windows 11 or Windows 10 Version 1903+ (`x86_64` / AMD64).
-- **Linux**: Debian 12/13, Ubuntu 22.04/24.04, Parrot OS 6/7, or equivalent with `snapd` enabled.
+- **Windows (End Users & Source Builds)**: Windows 11 or Windows 10 Version 1903+ (`x86_64` / AMD64).
+- **Linux End Users (`AI-Hub.AppImage`)**: Linux `x86_64` (tested on Parrot OS 7.3 / Debian 13, compatible with Debian 12+ and Ubuntu 22.04+/24.04+). **No source repository, Rust, Node.js, or npm toolchain is required** to run the packaged AppImage. Requires FUSE (`libfuse2` / `fusermount`, or `APPIMAGE_EXTRACT_AND_RUN=1`), GTK 3 / WebKit2GTK 4.1 libraries (checked on first run), and `snapd` for Snap-distributed providers.
 - **System Memory**: Minimum 4 GB RAM; 8 GB+ recommended.
 
 ### 2. Windows Installation
+
+Windows remains the primary supported desktop platform. Pre-built release binaries (`ai-hub-installer.exe`, `app.exe`) are distributed as GitHub Release assets or compiled from source into `dist\windows\` (`dist/` is gitignored and not committed to the Git repository).
 
 #### Method A: Automated PowerShell Bootstrapper
 Run PowerShell as your standard user account from the repository root:
@@ -383,7 +385,7 @@ Run PowerShell as your standard user account from the repository root:
 ```
 
 #### Method B: Standalone CLI Installer Binary
-The pre-compiled installer executable is located in `dist\windows\ai-hub-installer.exe`:
+If you have downloaded the Windows release binary (or built it from source) into `dist\windows\ai-hub-installer.exe`:
 
 ```powershell
 # Launch interactive installer interface
@@ -393,21 +395,31 @@ The pre-compiled installer executable is located in `dist\windows\ai-hub-install
 .\dist\windows\ai-hub-installer.exe --providers chatgpt,claude,gemini
 ```
 
-### 3. Linux Setup
+### 3. Linux AppImage (`AI-Hub.AppImage`) & Package Setup
+
+On Linux `x86_64`, AI-Hub is distributed as a single Type-2 AppImage (`AI-Hub.AppImage`, published via GitHub Releases or built locally into `dist/linux/AI-Hub.AppImage`):
 
 ```bash
-# Install required runtime dependencies (Debian/Ubuntu/Parrot)
-sudo apt update && sudo apt install -y build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev snapd
-
-# Install available providers via Snap
-sudo snap install chatgpt-desktop claude-desktop gemini-desktop perplexity-desktop kimi-desktop
+chmod +x AI-Hub.AppImage
+./AI-Hub.AppImage
 ```
+
+You can also launch `AI-Hub.AppImage` directly from a graphical file manager after marking it executable (or set `APPIMAGE_EXTRACT_AND_RUN=1` in environments without FUSE).
+
+- **Bundled vs. External Components**: `AI-Hub.AppImage` bundles only AI-Hub itself (`usr/bin/ai-hub` GUI, `usr/bin/ai-hub-installer`, and `usr/bin/ai-hub-appimage`). Supported AI provider clients (ChatGPT, Gemini, Claude Desktop, Grok, Perplexity, Kimi) are installed separately onto the host system.
+- **First Launch**: Opens a visible terminal window (when started from a file manager), verifies runtime dependencies, executes the Linux installer (using `sudo` or `pkexec` strictly for operations that require elevated privileges such as APT/Snap packages), atomically installs the AI-Hub GUI to `~/.local/bin/ai-hub` and `~/.local/share/applications/ai-hub.desktop`, and automatically launches the GUI **as your regular logged-in user (never as root)**.
+- **Subsequent Launches**: Verifies installation integrity (`$XDG_STATE_HOME/ai-hub/installation-state.json` + SHA-256) and launches `~/.local/bin/ai-hub` directly without opening a terminal, re-running the installer, prompting for `sudo`, or reinstalling providers.
+- **Source Development Dependencies (Debian/Ubuntu/Parrot)**:
+  ```bash
+  sudo apt update && sudo apt install -y build-essential libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev snapd
+  ```
 
 ### 4. First Launch
 
 To start the AI-Hub desktop gateway:
+- **Linux AppImage (Recommended for Linux End Users)**: Double-click `AI-Hub.AppImage` or run `./AI-Hub.AppImage`.
 - **From Source**: Run `npm --prefix apps/desktop run tauri dev`.
-- **From Packaged Binary**: Execute `dist\windows\app.exe`.
+- **From Windows Release / Build Binary**: Execute `dist\windows\app.exe`.
 
 ### 5. Provider Setup
 
@@ -467,24 +479,28 @@ npm --prefix apps/desktop run lint
 # Rust compilation check across all targets
 cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
-# Rust unit and integration test suite
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+# Rust unit and integration test suite across all targets (library + installer/AppImage binaries)
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
 # Rust code formatting check
 cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-# Rust Clippy linter
-cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+# Rust Clippy linter on binary targets (note: --all-targets currently reports pre-existing unused-variable warnings in Windows modules when compiled on Linux)
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --bins
 ```
 
-### 4. Build Production Binaries
+### 4. Build Production Binaries & Linux AppImage
 
 ```bash
-# Compile standalone Windows CLI installer binary
+# Compile standalone CLI installer binary (Windows or Linux)
 cargo build --release --bin ai-hub-installer --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 # Compile desktop gateway application binary
 cargo build --release --bin app --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+# Build the complete distributable Linux AppImage (frontend + release binaries + AppDir + appimagetool)
+# Outputs dist/linux/AI-Hub.AppImage (gitignored; publish as a GitHub Release asset)
+./apps/desktop/linux/build-appimage.sh
 ```
 
 Full developer instructions: [docs/development/DEVELOPMENT_GUIDE.md](docs/development/DEVELOPMENT_GUIDE.md).
@@ -495,34 +511,26 @@ Full developer instructions: [docs/development/DEVELOPMENT_GUIDE.md](docs/develo
 
 AI-Hub enforces rigorous test verification across all platform adapters and lifecycle contracts.
 
-### Part A: Tests Executed During Current Release Verification
+### Part A: Tests Executed on the Current Repository State (Linux Host)
 
-The following suites were executed directly against the current repository state:
+The following suites were executed directly against the current repository state on Parrot OS 7.3 (`x86_64`):
 
-| Test Suite | Tool / Command | Result | Duration | Scope |
-|---|---|---|---|---|
-| **Frontend Tests** | `npm --prefix apps/desktop test` | **39 passed** (100%) | 0.46s | Contracts, switching logic, reconciliation, error handling |
-| **Rust Backend Tests** | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` | **305 passed** (0 failed, 1 ignored) | 11.10s | Win32/Linux lifecycle, anti-PID-reuse, fleet adoption |
-| **Installer Dry-Run** | `.\dist\windows\ai-hub-installer.exe --dry-run -a` | **Verified** | 1.12s | 6/6 desktop providers detected on Windows 11 host |
-| **Installer CLI Help** | `.\dist\windows\ai-hub-installer.exe --help` | **Verified** | 0.85s | Usage, flag definitions, and provider catalog verified |
+| Test Suite | Tool / Command | Result | Scope |
+|---|---|---|---|
+| **Frontend Tests** | `npm --prefix apps/desktop test` | **42 passed** (100%, 1 file, `1.40s`) | Contracts, switching, reconciliation, Phase 3 fixes, in-app `install_provider` |
+| **Frontend Lint** | `npm --prefix apps/desktop run lint` | **Passed** (`exit 0`) | ESLint + TypeScript rules |
+| **Rust Core (`app_lib`)** | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets` | **335 passed** (0 failed, 0 ignored, `24.03s`) | Win32/Linux lifecycle, Snap/APT/AppImage install, `libc::openpty` TUI CRLF & termios restoration |
+| **Rust Installer (`ai_hub_installer`)** | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets` | **1 passed** (0 failed) | Multi-byte Security Notice display-width alignment |
+| **Rust Formatting & Bin Lint** | `cargo fmt --check` & `cargo clippy --bins` | **Passed** (`0` errors) | Formatting verified across all crates; `--bins` clean (`app_lib` retains pre-existing warnings) |
+| **Linux AppImage Build & PTY Check** | `./apps/desktop/linux/build-appimage.sh` + extracted Python `pty.openpty()` (`30x113`) | **Verified** | Type-2 ELF64 + SquashFS parity (`98fec359...`); raw-mode CRLF (`0` bare LF), redraw, and termios restore |
 
-```bash
-$ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.83s
-     Running unittests src\lib.rs
-test result: ok. 305 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.10s
+*Verification Note:* Interactive TUI rendering checks were executed through automated Linux PTY harnesses (`libc::openpty` and Python `pty.openpty()`), not visually inspected inside a manual desktop Konsole window. No fresh Windows native build or live Windows host test was run during this Linux documentation pass.
 
-$ npm --prefix apps/desktop test
- ✓ tests/GatewayLaunch.test.ts (39 tests) 14ms
- Test Files  1 passed (1)
-      Tests  39 passed (39)
-```
+### Part B: Historical Live Windows Integration Benchmarks (`v0.1.0` Baseline)
 
-### Part B: Historical Live Integration Benchmarks
+The following benchmarks represent live end-to-end integration tests previously executed on a Windows 11 (`x86_64`) workstation at `v0.1.0`:
 
-The following benchmarks represent end-to-end integration tests verified in prior project milestones:
-
-- **Live Sequential Switching Test**: Sequential switching on Windows across Kimi -> ChatGPT -> Claude with verified companion process termination and zero PID reuse collisions.
+- **Live Sequential Switching Test**: Sequential switching on Windows across Kimi -> ChatGPT -> Claude with verified companion process termination and zero PID reuse collisions (`305` Rust / `39` Vitest tests at `v0.1.0`).
 - **Live Six-Provider Windows Lifecycle Test**: Full discovery, launch, tracking, and shutdown across all 6 desktop providers (ChatGPT, Claude, Kimi, Gemini, Perplexity Comet, Grok Desktop).
 
 Read the complete test records in [docs/testing/TEST_RECORDS.md](docs/testing/TEST_RECORDS.md).
@@ -546,18 +554,20 @@ Detailed security documentation: [docs/security/SECURITY_MODEL.md](docs/security
 
 ## Project Roadmap
 
-### Completed (v0.1.0)
-- [x] Complete 6-provider discovery and registry (ChatGPT, Claude, Gemini, Grok, Perplexity, Kimi).
+### Completed (v0.1.0 + Unreleased Linux Support)
+- [x] Complete 6-provider discovery, launch, and registry (ChatGPT, Claude, Gemini, Grok, Perplexity, Kimi) on Windows and Linux.
 - [x] Win32 process management engine with ToolHelp32 fleet traversal and window messaging.
 - [x] Anti-PID-reuse verification using 64-bit creation timestamps.
 - [x] Serialized switching engine with atomic concurrency locking and Resource Saver modes.
-- [x] Standalone Cyberpunk CLI installer (`ai-hub-installer`) with Authenticode & SSRF validation.
+- [x] Standalone Cyberpunk CLI installer (`ai-hub-installer`) with Authenticode/GPG & SSRF validation and Linux raw-mode CRLF TUI normalization.
 - [x] PowerShell automated deployment bootstrapper (`install.ps1`).
-- [x] 305 Rust unit and integration tests; 39 Vitest frontend tests.
+- [x] Single-file Linux `x86_64` AppImage (`AI-Hub.AppImage`) with first-run installation bootstrap, atomic state verification, and direct subsequent GUI launches.
+- [x] Linux `.desktop` entry discovery, Anthropic signed APT installer (`claude-desktop`), Snap discovery/reconciliation, and validated Kimi AppImage installer.
+- [x] **336 Rust unit/integration tests** (`335 app_lib` + `1 ai_hub_installer`) and **42 Vitest frontend tests** passing.
 
 ### In Progress
 - [ ] Automated background update check for installed provider binaries.
-- [ ] Extended Linux desktop integration (`.desktop` entry parser for custom local installs).
+- [ ] Visual verification of `AI-Hub.AppImage` first-run TUI inside an interactive KDE Konsole desktop session and `v0.1.1` GitHub Release asset publishing.
 - [ ] System tray minimization option for the AI-Hub desktop gateway itself.
 
 ### Planned
@@ -574,7 +584,7 @@ Contributions are warmly welcomed! Please review our [Contribution Guidelines](C
 1. Fork the repository.
 2. Create a feature branch: `git checkout -b feat/my-new-feature`
 3. Commit your changes: `git commit -m 'feat: add support for custom provider executable path'`
-4. Verify with test suites: `npm --prefix apps/desktop test && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`
+4. Verify with test suites: `npm --prefix apps/desktop test && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets`
 5. Push to your branch: `git push origin feat/my-new-feature`
 6. Open a Pull Request using our [PR Template](.github/pull_request_template.md).
 

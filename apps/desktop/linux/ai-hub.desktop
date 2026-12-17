@@ -1,0 +1,15 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AI-Hub
+GenericName=AI Desktop Gateway
+Comment=Unified AI Desktop Gateway & Process Lifecycle Manager
+Exec=ai-hub
+TryExec=ai-hub
+Icon=ai-hub
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=ai-hub
+X-AppImage-Version=0.1.0

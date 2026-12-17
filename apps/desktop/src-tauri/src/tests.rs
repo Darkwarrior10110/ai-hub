@@ -132,7 +132,13 @@ fn test_manager_lifecycle_states_and_active_switching() {
 
 #[test]
 fn test_manager_stop_and_switch_structured_errors() {
-    let runtime = Box::new(LinuxRuntime::new());
+    let runtime = Box::new(MockRuntimePlatform::new(
+        Ok(None),
+        Err(RuntimeError::ApplicationNotInstalled(
+            "Kimi is not installed".to_string(),
+        )),
+        HashSet::new(),
+    ));
     let manager = AppLifecycleManager::new(runtime);
 
     // In Milestone 4/5, stop_provider is implemented: when not running, returns ApplicationNotRunning
@@ -7981,4 +7987,942 @@ fn test_deterministic_windows_directory_scan_discovery() {
             .expect("Provider entry must exist");
         assert_eq!(res.status, DiscoveryStatus::NotInstalled);
     }
+}
+
+#[test]
+fn test_linux_snap_confine_and_snap_exec_bootstrap_matching_and_rejection() {
+    use crate::runtime::linux::{is_process_matching_provider, ProcessInspection};
+
+    let registry = ProviderRegistry::new();
+    let chatgpt_def = registry.get(ProviderId::ChatGPT).unwrap();
+    let gemini_def = registry.get(ProviderId::Gemini).unwrap();
+
+    // 1. snap-confine stage (exe_path unreadable due to setuid non-dumpable confinement)
+    let snap_confine_chatgpt = ProcessInspection {
+        pid: 20094,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(1061569),
+        comm: Some("snap-confine".to_string()),
+        cmdline: Some("/snap/snapd/28332/usr/lib/snapd/snap-confine --base core20 snap.chatgpt-desktop.chatgpt-desktop /usr/lib/snapd/snap-exec chatgpt-desktop.chatgpt-desktop".to_string()),
+        exe_path: None,
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(
+        is_process_matching_provider(
+            &snap_confine_chatgpt,
+            chatgpt_def,
+            Some("/snap/bin/chatgpt-desktop")
+        ),
+        "snap-confine bootstrapping chatgpt-desktop must match ChatGPT"
+    );
+    assert!(
+        !is_process_matching_provider(&snap_confine_chatgpt, gemini_def, None),
+        "snap-confine bootstrapping chatgpt-desktop must NOT match Gemini"
+    );
+
+    // 2. snap-exec stage (exe_path resolves to /usr/lib/snapd/snapctl hardlink)
+    let snap_exec_gemini = ProcessInspection {
+        pid: 20204,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(1062000),
+        comm: Some("snap-exec".to_string()),
+        cmdline: Some("/usr/lib/snapd/snap-exec gemini-desktop.gemini-desktop".to_string()),
+        exe_path: Some("/usr/lib/snapd/snapctl".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(
+        is_process_matching_provider(
+            &snap_exec_gemini,
+            gemini_def,
+            Some("/snap/bin/gemini-desktop")
+        ),
+        "snap-exec bootstrapping gemini-desktop must match Gemini"
+    );
+    assert!(
+        !is_process_matching_provider(&snap_exec_gemini, chatgpt_def, None),
+        "snap-exec bootstrapping gemini-desktop must NOT match ChatGPT"
+    );
+
+    // 3. Reject prefix-overlapping unofficial snap (snap.chatgpt-wrapper.chatgpt-wrapper)
+    let other_snap = ProcessInspection {
+        pid: 20300,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(1063000),
+        comm: Some("snap-confine".to_string()),
+        cmdline: Some("/usr/lib/snapd/snap-confine --base core22 snap.chatgpt-wrapper.chatgpt-wrapper /usr/lib/snapd/snap-exec chatgpt-wrapper.chatgpt-wrapper".to_string()),
+        exe_path: None,
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(
+        !is_process_matching_provider(&other_snap, chatgpt_def, None),
+        "Unrelated snap.chatgpt-wrapper must NOT match ChatGPT"
+    );
+
+    // 4. Reject non-snap process attempting to spoof snap tag in cmdline
+    let spoofed_bash = ProcessInspection {
+        pid: 20400,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(1064000),
+        comm: Some("bash".to_string()),
+        cmdline: Some("/bin/bash -c echo snap.chatgpt-desktop.chatgpt-desktop".to_string()),
+        exe_path: Some("/usr/bin/bash".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(
+        !is_process_matching_provider(&spoofed_bash, chatgpt_def, None),
+        "Non-snap process with snap tag in cmdline must NOT match"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_linux_reconcile_preserves_running_during_snap_bootstrap_and_catches_pid_reuse() {
+    use crate::runtime::linux::ProcessInspection;
+
+    #[derive(Debug)]
+    struct SnapBootstrapLauncher {
+        stage: Arc<RwLock<u8>>,
+    }
+
+    impl ProcessLauncher for SnapBootstrapLauncher {
+        fn spawn(&self, _executable: &str, _args: &[String]) -> Result<u32, RuntimeError> {
+            Ok(4242)
+        }
+
+        fn is_running(&self, pid: u32) -> bool {
+            pid == 4242
+        }
+
+        fn inspect_process(&self, pid: u32) -> Result<ProcessInspection, RuntimeError> {
+            let st = *self.stage.read().unwrap();
+            let (comm, cmdline, exe_path, ticks) = match st {
+                0 => (
+                    Some("snap".to_string()),
+                    Some("/snap/bin/chatgpt-desktop".to_string()),
+                    Some("/snap/snapd/28332/usr/lib/snapd/snapd".to_string()),
+                    1061569,
+                ),
+                1 => (
+                    Some("snap-confine".to_string()),
+                    Some("/snap/snapd/28332/usr/lib/snapd/snap-confine --base core20 snap.chatgpt-desktop.chatgpt-desktop /usr/lib/snapd/snap-exec chatgpt-desktop.chatgpt-desktop".to_string()),
+                    None,
+                    1061569,
+                ),
+                2 => (
+                    Some("snap-exec".to_string()),
+                    Some("/usr/lib/snapd/snap-exec chatgpt-desktop.chatgpt-desktop".to_string()),
+                    Some("/usr/lib/snapd/snapctl".to_string()),
+                    1061569,
+                ),
+                3 => (
+                    Some("chatgpt-desktop".to_string()),
+                    Some("/snap/chatgpt-desktop/8/chatgpt-desktop --no-sandbox".to_string()),
+                    Some("/snap/chatgpt-desktop/8/chatgpt-desktop".to_string()),
+                    1061569,
+                ),
+                _ => (
+                    Some("snap-confine".to_string()),
+                    Some("/snap/snapd/28332/usr/lib/snapd/snap-confine --base core20 snap.chatgpt-desktop.chatgpt-desktop /usr/lib/snapd/snap-exec chatgpt-desktop.chatgpt-desktop".to_string()),
+                    None,
+                    9999999, // Different start ticks -> PID reuse
+                ),
+            };
+            Ok(ProcessInspection {
+                pid,
+                exists: true,
+                uid: Some(1000),
+                start_time_ticks: Some(ticks),
+                comm,
+                cmdline,
+                exe_path,
+                state: Some('S'),
+                children: Vec::new(),
+            })
+        }
+
+        fn send_signal(&self, _pid: u32, _signal: i32) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
+        fn get_current_uid(&self) -> u32 {
+            1000
+        }
+
+        fn read_meminfo(&self) -> Result<String, RuntimeError> {
+            Ok("MemTotal: 4000000 kB\nMemAvailable: 2000000 kB\n".to_string())
+        }
+    }
+
+    let stage = Arc::new(RwLock::new(0u8));
+    let runtime = Box::new(LinuxRuntime::with_launcher(Box::new(
+        SnapBootstrapLauncher {
+            stage: stage.clone(),
+        },
+    )));
+    let manager = AppLifecycleManager::new(runtime);
+
+    // Seed ChatGPT as just-launched at stage 0 (snap)
+    {
+        let mut apps = manager.managed_apps.write().unwrap();
+        let managed = apps.get_mut(&ProviderId::ChatGPT).unwrap();
+        managed.lifecycle_state = ApplicationLifecycleState::Running;
+        managed.process = Some(ProcessIdentity {
+            pid: 4242,
+            process_name: "chatgpt-desktop".to_string(),
+            start_time_ms: Some(1000),
+            start_time_ticks: Some(1061569),
+            executable_path: Some("/snap/bin/chatgpt-desktop".to_string()),
+            ownership: ProcessOwnership::StartedByAIHub,
+        });
+        managed.last_state_change_ms = 1000;
+    }
+
+    // Reconcile through snap-confine (1), snap-exec (2), final Electron binary (3)
+    for next_stage in [1u8, 2, 3] {
+        *stage.write().unwrap() = next_stage;
+        let states = manager.reconcile_provider_states().unwrap();
+        let chatgpt = states.get(&ProviderId::ChatGPT).unwrap();
+        assert_eq!(
+            chatgpt.lifecycle_state,
+            ApplicationLifecycleState::Running,
+            "Stage {next_stage} must preserve Running state"
+        );
+        assert_eq!(chatgpt.process.as_ref().unwrap().pid, 4242);
+    }
+
+    // Stage 4: recycled PID with mismatched ticks must still be rejected as IdentityMismatch -> Error
+    *stage.write().unwrap() = 4;
+    let states = manager.reconcile_provider_states().unwrap();
+    let chatgpt = states.get(&ProviderId::ChatGPT).unwrap();
+    assert_eq!(chatgpt.lifecycle_state, ApplicationLifecycleState::Error);
+    assert!(chatgpt.process.is_none());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_linux_snap_empty_cmdline_wrapper_and_environ_reconciliation() {
+    use crate::runtime::linux::ProcessInspection;
+
+    #[derive(Debug)]
+    struct GeminiWrapperLauncher {
+        stage: Arc<RwLock<u8>>,
+        running_pids: Arc<RwLock<HashSet<u32>>>,
+    }
+
+    impl ProcessLauncher for GeminiWrapperLauncher {
+        fn spawn(&self, executable: &str, _args: &[String]) -> Result<u32, RuntimeError> {
+            let pid = if executable.contains("chatgpt") {
+                5001
+            } else {
+                5002
+            };
+            self.running_pids.write().unwrap().insert(pid);
+            Ok(pid)
+        }
+
+        fn is_running(&self, pid: u32) -> bool {
+            self.running_pids.read().unwrap().contains(&pid)
+        }
+
+        fn inspect_process(&self, pid: u32) -> Result<ProcessInspection, RuntimeError> {
+            let st = *self.stage.read().unwrap();
+            let exists = self.is_running(pid);
+            if !exists {
+                return Ok(ProcessInspection {
+                    pid,
+                    exists: false,
+                    ..Default::default()
+                });
+            }
+
+            if pid == 5001 {
+                return Ok(ProcessInspection {
+                    pid,
+                    exists: true,
+                    uid: Some(1000),
+                    start_time_ticks: Some(20001),
+                    comm: Some("chatgpt-desktop".to_string()),
+                    cmdline: Some("/snap/chatgpt-desktop/8/chatgpt-desktop".to_string()),
+                    exe_path: Some("/snap/chatgpt-desktop/8/chatgpt-desktop".to_string()),
+                    state: Some('S'),
+                    children: Vec::new(),
+                });
+            }
+
+            let (comm, cmdline, exe_path, ticks) = match st {
+                // Stage 0: transient empty cmdline + no readable environ during snap-exec execve
+                0 => (
+                    Some("snap-exec".to_string()),
+                    Some(String::new()),
+                    Some("/usr/lib/snapd/snapctl".to_string()),
+                    20002,
+                ),
+                // Stage 1: gpu-2404-wrapper bash with empty cmdline, resolved via SNAP_NAME env
+                1 => (
+                    Some("gpu-2404-wrappe".to_string()),
+                    Some(String::new()),
+                    Some("/usr/bin/bash".to_string()),
+                    20002,
+                ),
+                // Stage 2: final unpacked Electron binary
+                2 => (
+                    Some("gemini-desktop".to_string()),
+                    Some(
+                        "/snap/gemini-desktop/51/unpacked/gemini-desktop --no-sandbox".to_string(),
+                    ),
+                    Some("/snap/gemini-desktop/51/unpacked/gemini-desktop".to_string()),
+                    20002,
+                ),
+                // Stage 3: genuine non-bootstrap mismatch must fail verification
+                _ => (
+                    Some("gnome-terminal".to_string()),
+                    Some("/usr/bin/gnome-terminal-server".to_string()),
+                    Some("/usr/libexec/gnome-terminal-server".to_string()),
+                    20002,
+                ),
+            };
+
+            Ok(ProcessInspection {
+                pid,
+                exists: true,
+                uid: Some(1000),
+                start_time_ticks: Some(ticks),
+                comm,
+                cmdline,
+                exe_path,
+                state: Some('S'),
+                children: Vec::new(),
+            })
+        }
+
+        fn read_snap_env_name(&self, pid: u32) -> Option<String> {
+            let st = *self.stage.read().unwrap();
+            if pid == 5002 && st == 1 {
+                Some("gemini-desktop".to_string())
+            } else {
+                None
+            }
+        }
+
+        fn send_signal(&self, pid: u32, _signal: i32) -> Result<(), RuntimeError> {
+            self.running_pids.write().unwrap().remove(&pid);
+            Ok(())
+        }
+
+        fn get_current_uid(&self) -> u32 {
+            1000
+        }
+
+        fn read_meminfo(&self) -> Result<String, RuntimeError> {
+            Ok("MemTotal: 4000000 kB\nMemAvailable: 2000000 kB\n".to_string())
+        }
+    }
+
+    let stage = Arc::new(RwLock::new(0u8));
+    let running = Arc::new(RwLock::new(HashSet::new()));
+    let runtime = Box::new(LinuxRuntime::with_launcher(Box::new(
+        GeminiWrapperLauncher {
+            stage: stage.clone(),
+            running_pids: running.clone(),
+        },
+    )));
+    let manager = AppLifecycleManager::new(runtime);
+
+    // Seed ChatGPT as Running (if installed on host) or exercise Gemini directly if ChatGPT isn't installed
+    let has_chatgpt = std::path::Path::new("/snap/bin/chatgpt-desktop").exists();
+    let has_gemini = std::path::Path::new("/snap/bin/gemini-desktop").exists();
+
+    if has_chatgpt && has_gemini {
+        let launch_cg = manager.launch_provider(ProviderId::ChatGPT).unwrap();
+        assert_eq!(launch_cg.status, LaunchStatus::Running);
+
+        let switched = manager.switch_provider(ProviderId::Gemini).unwrap();
+        assert_eq!(switched.lifecycle_state, ApplicationLifecycleState::Running);
+        assert_eq!(switched.process.as_ref().unwrap().pid, 5002);
+
+        // Stage 0 (snap-exec empty cmdline -> Unresolved) and Stage 1 (gpu-2404-wrappe -> Confirmed via SNAP_NAME)
+        // and Stage 2 (final gemini-desktop binary) must all keep Gemini in Running state and ChatGPT Installed.
+        for s in [0u8, 1, 2] {
+            *stage.write().unwrap() = s;
+            let reconciled = manager.reconcile_provider_states().unwrap();
+            let cg = reconciled.get(&ProviderId::ChatGPT).unwrap();
+            let gm = reconciled.get(&ProviderId::Gemini).unwrap();
+            assert_eq!(cg.lifecycle_state, ApplicationLifecycleState::Installed);
+            assert!(cg.process.is_none());
+            assert_eq!(
+                gm.lifecycle_state,
+                ApplicationLifecycleState::Running,
+                "Stage {s} must preserve Gemini Running state"
+            );
+            assert_eq!(gm.process.as_ref().unwrap().pid, 5002);
+        }
+
+        // Shutdown Gemini updates state cleanly to Installed
+        let stopped = manager.stop_provider(ProviderId::Gemini).unwrap();
+        assert_eq!(
+            stopped.lifecycle_state,
+            ApplicationLifecycleState::Installed
+        );
+        assert!(stopped.process.is_none());
+    }
+
+    // Verify validate_process behavior directly (independent of host snaps)
+    let registry = ProviderRegistry::new();
+    let gemini_def = registry.get(ProviderId::Gemini).unwrap();
+    let runtime_direct = LinuxRuntime::with_launcher(Box::new(GeminiWrapperLauncher {
+        stage: stage.clone(),
+        running_pids: running.clone(),
+    }));
+    running.write().unwrap().insert(5002);
+    let proc = ProcessIdentity {
+        pid: 5002,
+        process_name: "gemini-desktop".to_string(),
+        start_time_ms: Some(1000),
+        start_time_ticks: Some(20002),
+        executable_path: Some("/snap/bin/gemini-desktop".to_string()),
+        ownership: ProcessOwnership::StartedByAIHub,
+    };
+
+    // Stage 0: empty cmdline during snap-exec yields Internal (Unresolved), NOT ProcessVerificationFailed
+    *stage.write().unwrap() = 0;
+    assert!(matches!(
+        runtime_direct.validate_process(&proc, gemini_def),
+        Err(RuntimeError::Internal(_))
+    ));
+
+    // Stage 1: gpu-2404-wrapper with empty cmdline + matching SNAP_NAME passes validation
+    *stage.write().unwrap() = 1;
+    assert_eq!(
+        runtime_direct.validate_process(&proc, gemini_def).unwrap(),
+        true
+    );
+
+    // Stage 3: non-bootstrap unrelated process still triggers hard ProcessVerificationFailed
+    *stage.write().unwrap() = 3;
+    assert!(matches!(
+        runtime_direct.validate_process(&proc, gemini_def),
+        Err(RuntimeError::ProcessVerificationFailed(_))
+    ));
+}
+
+#[test]
+fn test_linux_claude_desktop_and_kimi_appimage_process_matching_guards() {
+    use crate::runtime::linux::{is_process_matching_provider, ProcessInspection};
+
+    let registry = ProviderRegistry::new();
+    let claude_def = registry.get(ProviderId::Claude).unwrap();
+    let kimi_def = registry.get(ProviderId::Kimi).unwrap();
+    let gemini_def = registry.get(ProviderId::Gemini).unwrap();
+
+    // 1. Official Claude Desktop GUI matches cleanly
+    let claude_gui = ProcessInspection {
+        pid: 6001,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(100),
+        comm: Some("claude-desktop".to_string()),
+        cmdline: Some("/usr/lib/claude-desktop/claude-desktop --no-sandbox".to_string()),
+        exe_path: Some("/usr/lib/claude-desktop/claude-desktop".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(is_process_matching_provider(&claude_gui, claude_def, None));
+
+    // 2. Claude Code CLI (Node / ~/.local/bin/claude) MUST NOT false-positive as Claude Desktop GUI
+    let claude_cli_nvm = ProcessInspection {
+        pid: 6002,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(101),
+        comm: Some("claude".to_string()),
+        cmdline: Some("node /home/user/.nvm/versions/node/v22.23.1/bin/claude".to_string()),
+        exe_path: Some("/home/user/.nvm/versions/node/v22.23.1/bin/node".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(!is_process_matching_provider(
+        &claude_cli_nvm,
+        claude_def,
+        None
+    ));
+
+    let claude_cli_bin = ProcessInspection {
+        pid: 6003,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(102),
+        comm: Some("claude".to_string()),
+        cmdline: Some("/home/user/.local/bin/claude".to_string()),
+        exe_path: Some("/home/user/.local/bin/claude".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(!is_process_matching_provider(
+        &claude_cli_bin,
+        claude_def,
+        None
+    ));
+
+    // 3. Gemini Node CLI MUST NOT match Gemini Desktop Snap
+    let gemini_cli = ProcessInspection {
+        pid: 6004,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(103),
+        comm: Some("gemini".to_string()),
+        cmdline: Some("node /home/user/.nvm/versions/node/v22.23.1/bin/gemini".to_string()),
+        exe_path: Some("/home/user/.nvm/versions/node/v22.23.1/bin/node".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(!is_process_matching_provider(&gemini_cli, gemini_def, None));
+
+    // 4. Kimi AppImage FUSE parent & 15-char truncated `kimi-desktop-li` child match cleanly
+    let kimi_appimage = ProcessInspection {
+        pid: 6005,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(104),
+        comm: Some("Kimi_0.1.4_amd6".to_string()),
+        cmdline: Some(
+            "/home/user/.local/share/ai-hub/apps/kimi/Kimi_0.1.4_amd64.AppImage".to_string(),
+        ),
+        exe_path: Some(
+            "/home/user/.local/share/ai-hub/apps/kimi/Kimi_0.1.4_amd64.AppImage".to_string(),
+        ),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(is_process_matching_provider(&kimi_appimage, kimi_def, None));
+
+    let kimi_child = ProcessInspection {
+        pid: 6006,
+        exists: true,
+        uid: Some(1000),
+        start_time_ticks: Some(105),
+        comm: Some("kimi-desktop-li".to_string()),
+        cmdline: Some("/tmp/.mount_Kimi_0abc12/usr/bin/kimi-desktop-linux".to_string()),
+        exe_path: Some("/tmp/.mount_Kimi_0abc12/usr/bin/kimi-desktop-linux".to_string()),
+        state: Some('S'),
+        children: Vec::new(),
+    };
+    assert!(is_process_matching_provider(&kimi_child, kimi_def, None));
+}
+
+#[test]
+fn test_execute_gui_provider_install_skips_existing_and_updates_manager_state() {
+    use crate::commands::provider_commands::execute_gui_provider_install;
+    use crate::domain::discovery::{
+        ApplicationSource, DiscoverySnapshot, DiscoveryStatus, MatchConfidence,
+        ProviderDiscoveryResult,
+    };
+    use crate::installer::catalog::{InstallerCatalog, InstallerProviderSpec};
+    use crate::installer::detection::{DetectionReport, DetectionState, ProviderDetector};
+    use crate::installer::platform::PlatformInstallerBackend;
+    use crate::installer::report::{InstallStatus, InstallationReport, ProviderInstallOutcome};
+    use crate::installer::security::ProviderConsent;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct GuiMockDetector {
+        states: Mutex<HashMap<ProviderId, DetectionReport>>,
+    }
+
+    impl ProviderDetector for GuiMockDetector {
+        fn detect(&self, spec: &InstallerProviderSpec) -> DetectionReport {
+            self.states
+                .lock()
+                .unwrap()
+                .get(&spec.id)
+                .cloned()
+                .unwrap_or_else(|| DetectionReport {
+                    provider_id: spec.id,
+                    state: DetectionState::NotInstalled,
+                    details: "Not installed".to_string(),
+                    executable_path: None,
+                    package_id: None,
+                })
+        }
+    }
+
+    struct GuiMockBackend {
+        detector: Arc<GuiMockDetector>,
+        installed_runtime: Arc<RwLock<HashSet<ProviderId>>>,
+        install_calls: AtomicUsize,
+        verify_calls: AtomicUsize,
+    }
+
+    impl PlatformInstallerBackend for GuiMockBackend {
+        fn detector(&self) -> Arc<dyn ProviderDetector> {
+            self.detector.clone()
+        }
+
+        fn install_provider(
+            &self,
+            spec: &InstallerProviderSpec,
+            _consent: &ProviderConsent,
+        ) -> ProviderInstallOutcome {
+            self.install_calls.fetch_add(1, Ordering::SeqCst);
+            self.installed_runtime.write().unwrap().insert(spec.id);
+            let path = format!("/mock/apps/{}", spec.id.as_str());
+            self.detector.states.lock().unwrap().insert(
+                spec.id,
+                DetectionReport {
+                    provider_id: spec.id,
+                    state: DetectionState::Installed,
+                    details: format!("Installed {} at {}", spec.display_name, path),
+                    executable_path: Some(path.clone()),
+                    package_id: Some(format!("{}-pkg", spec.id.as_str())),
+                },
+            );
+            ProviderInstallOutcome {
+                provider_id: spec.id,
+                display_name: spec.display_name.clone(),
+                status: InstallStatus::Success,
+                message: format!("Installed {}", spec.display_name),
+                installed_location: Some(path),
+            }
+        }
+
+        fn verify_and_update_report(
+            &self,
+            _report: &mut InstallationReport,
+            _catalog: &InstallerCatalog,
+        ) {
+            self.verify_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn launch_ai_hub(&self) -> Result<String, String> {
+            Ok("Mock launched".to_string())
+        }
+    }
+
+    struct GuiInstallMockRuntime {
+        installed_providers: Arc<RwLock<HashSet<ProviderId>>>,
+    }
+
+    impl RuntimePlatform for GuiInstallMockRuntime {
+        fn name(&self) -> &'static str {
+            "linux"
+        }
+
+        fn detect_application(
+            &self,
+            provider: &crate::domain::provider::ProviderDefinition,
+        ) -> Result<Option<InstalledApplication>, RuntimeError> {
+            if self
+                .installed_providers
+                .read()
+                .unwrap()
+                .contains(&provider.id)
+            {
+                Ok(Some(InstalledApplication {
+                    provider_id: provider.id,
+                    display_name: provider.name.clone(),
+                    version: Some("1.0.0".to_string()),
+                    launch_type: if provider.id == ProviderId::Kimi {
+                        LaunchType::AppImage
+                    } else {
+                        LaunchType::Snap
+                    },
+                    executable_path: format!("/mock/apps/{}", provider.id.as_str()),
+                    launch_args: vec![],
+                    icon_path: None,
+                    package_id: Some(format!("{}-pkg", provider.id.as_str())),
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn discover_all_applications(
+            &self,
+            providers: &[crate::domain::provider::ProviderDefinition],
+        ) -> Result<DiscoverySnapshot, RuntimeError> {
+            let installed = self.installed_providers.read().unwrap();
+            let results = providers
+                .iter()
+                .map(|p| {
+                    if installed.contains(&p.id) {
+                        ProviderDiscoveryResult {
+                            provider_id: p.id,
+                            status: DiscoveryStatus::Confirmed,
+                            match_confidence: MatchConfidence::Confirmed,
+                            source: Some(if p.id == ProviderId::Kimi {
+                                ApplicationSource::AppImage
+                            } else {
+                                ApplicationSource::Snap
+                            }),
+                            matched_package: Some(format!("{}-pkg", p.id.as_str())),
+                            version: Some("1.0.0".to_string()),
+                            executable_path: Some(format!("/mock/apps/{}", p.id.as_str())),
+                            details: None,
+                        }
+                    } else {
+                        ProviderDiscoveryResult {
+                            provider_id: p.id,
+                            status: DiscoveryStatus::NotInstalled,
+                            match_confidence: MatchConfidence::None,
+                            source: None,
+                            matched_package: None,
+                            version: None,
+                            executable_path: None,
+                            details: None,
+                        }
+                    }
+                })
+                .collect();
+
+            Ok(DiscoverySnapshot {
+                is_snap_available: true,
+                scanned_at_ms: 1000,
+                total_packages_scanned: 1,
+                results,
+                diagnostics: None,
+                platform: Some("linux".to_string()),
+            })
+        }
+
+        fn launch_application(
+            &self,
+            _app: &InstalledApplication,
+        ) -> Result<LaunchResult, RuntimeError> {
+            Err(RuntimeError::LaunchFailed("unused in test".to_string()))
+        }
+
+        fn is_process_running(&self, _process: &ProcessIdentity) -> Result<bool, RuntimeError> {
+            Ok(false)
+        }
+
+        fn validate_process(
+            &self,
+            _process: &ProcessIdentity,
+            _provider: &crate::domain::provider::ProviderDefinition,
+        ) -> Result<bool, RuntimeError> {
+            Ok(false)
+        }
+
+        fn stop_process(
+            &self,
+            _process: &ProcessIdentity,
+            _timeout_secs: u32,
+            _force: bool,
+        ) -> Result<bool, RuntimeError> {
+            Ok(true)
+        }
+
+        fn get_system_resources(&self) -> Result<crate::domain::ResourceSnapshot, RuntimeError> {
+            Ok(crate::domain::ResourceSnapshot::default())
+        }
+    }
+
+    let installed_set = Arc::new(RwLock::new(HashSet::from([ProviderId::ChatGPT])));
+    let mut initial_states = HashMap::new();
+    initial_states.insert(
+        ProviderId::ChatGPT,
+        DetectionReport {
+            provider_id: ProviderId::ChatGPT,
+            state: DetectionState::Installed,
+            details: "Snap: chatgpt-desktop 1.0.7".to_string(),
+            executable_path: Some("/snap/bin/chatgpt-desktop".to_string()),
+            package_id: Some("chatgpt-desktop".to_string()),
+        },
+    );
+
+    let detector = Arc::new(GuiMockDetector {
+        states: Mutex::new(initial_states),
+    });
+    let backend = GuiMockBackend {
+        detector,
+        installed_runtime: installed_set.clone(),
+        install_calls: AtomicUsize::new(0),
+        verify_calls: AtomicUsize::new(0),
+    };
+    let manager = AppLifecycleManager::new(Box::new(GuiInstallMockRuntime {
+        installed_providers: installed_set,
+    }));
+
+    // 1. Pre-existing provider reports AlreadyInstalled without calling backend.install_provider
+    let existing_outcome =
+        execute_gui_provider_install(ProviderId::ChatGPT, false, &manager, &backend).unwrap();
+    assert_eq!(existing_outcome.status, InstallStatus::AlreadyInstalled);
+    assert_eq!(
+        existing_outcome.installed_location.as_deref(),
+        Some("/snap/bin/chatgpt-desktop")
+    );
+    assert_eq!(backend.install_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.verify_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Missing provider invokes backend.install_provider, verify_and_update_report,
+    //    and refreshes AppLifecycleManager state to Installed
+    assert_eq!(
+        manager
+            .get_provider_state(ProviderId::Kimi)
+            .unwrap()
+            .lifecycle_state,
+        ApplicationLifecycleState::NotInstalled
+    );
+    let kimi_outcome =
+        execute_gui_provider_install(ProviderId::Kimi, true, &manager, &backend).unwrap();
+    assert_eq!(kimi_outcome.status, InstallStatus::Success);
+    assert_eq!(backend.install_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.verify_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        manager
+            .get_provider_state(ProviderId::Kimi)
+            .unwrap()
+            .lifecycle_state,
+        ApplicationLifecycleState::Installed
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_linux_os_process_launcher_spawns_detached_session_and_reaps_zombie() {
+    use crate::runtime::linux::{OsProcessLauncher, ProcessLauncher};
+
+    let launcher = OsProcessLauncher;
+    let pid = launcher
+        .spawn("sleep", &["5".to_string()])
+        .expect("spawn sleep");
+
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .expect("spawned process /proc/pid/stat must exist");
+    let rparen = stat.rfind(')').expect("valid stat");
+    let tokens: Vec<&str> = stat[rparen + 1..].trim_start().split_whitespace().collect();
+    assert!(tokens.len() > 4, "expected full stat tokens: {stat}");
+    let pid_str = pid.to_string();
+    assert_eq!(tokens[2], pid_str, "PGID must match child PID");
+    assert_eq!(
+        tokens[3], pid_str,
+        "SID must match child PID (setsid detaches controlling TTY)"
+    );
+    assert_eq!(
+        tokens[4], "0",
+        "tty_nr must be 0 so interactive child shells never hit SIGTTIN/SIGTTOU"
+    );
+
+    launcher.send_signal(pid, 15).expect("SIGTERM sleep");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline
+        && std::path::Path::new(&format!("/proc/{pid}")).exists()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        "Exited child PID {pid} must be reaped rather than remaining as a zombie"
+    );
+}
+
+#[test]
+fn test_linux_stop_process_resumes_job_stopped_state_and_escalates_force_kill() {
+    use crate::runtime::linux::ProcessInspection;
+
+    #[derive(Debug)]
+    struct JobStoppedOrStubbornLauncher {
+        signals: Arc<RwLock<Vec<i32>>>,
+        is_alive: Arc<RwLock<bool>>,
+        state: Arc<RwLock<char>>,
+        kill_only_with_sigkill: bool,
+    }
+
+    impl ProcessLauncher for JobStoppedOrStubbornLauncher {
+        fn spawn(&self, _executable: &str, _args: &[String]) -> Result<u32, RuntimeError> {
+            Ok(975)
+        }
+        fn is_running(&self, _pid: u32) -> bool {
+            *self.is_alive.read().unwrap()
+        }
+        fn inspect_process(&self, pid: u32) -> Result<ProcessInspection, RuntimeError> {
+            Ok(ProcessInspection {
+                pid,
+                exists: *self.is_alive.read().unwrap(),
+                uid: Some(1000),
+                start_time_ticks: Some(54321),
+                comm: Some("claude-desktop".to_string()),
+                cmdline: Some("/usr/lib/claude-desktop/claude-desktop".to_string()),
+                exe_path: Some("/usr/lib/claude-desktop/claude-desktop".to_string()),
+                state: Some(*self.state.read().unwrap()),
+                children: vec![],
+            })
+        }
+        fn send_signal(&self, _pid: u32, signal: i32) -> Result<(), RuntimeError> {
+            self.signals.write().unwrap().push(signal);
+            if signal == 18 {
+                *self.state.write().unwrap() = 'S';
+            } else if signal == 9
+                || (!self.kill_only_with_sigkill
+                    && signal == 15
+                    && *self.state.read().unwrap() != 'T')
+            {
+                *self.is_alive.write().unwrap() = false;
+            }
+            Ok(())
+        }
+        fn get_current_uid(&self) -> u32 {
+            1000
+        }
+        fn read_meminfo(&self) -> Result<String, RuntimeError> {
+            Ok("MemTotal: 4000000 kB\nMemAvailable: 2000000 kB\n".to_string())
+        }
+    }
+
+    let proc_id = ProcessIdentity {
+        pid: 975,
+        process_name: "claude-desktop".to_string(),
+        start_time_ms: Some(1000),
+        start_time_ticks: Some(54321),
+        executable_path: Some("/usr/lib/claude-desktop/claude-desktop".to_string()),
+        ownership: ProcessOwnership::StartedByAIHub,
+    };
+
+    // Case 1: Job-control stopped (`State: T`) receives SIGCONT (18) before SIGTERM (15)
+    let sigs1 = Arc::new(RwLock::new(Vec::new()));
+    let runtime1 = LinuxRuntime::with_launcher(Box::new(JobStoppedOrStubbornLauncher {
+        signals: sigs1.clone(),
+        is_alive: Arc::new(RwLock::new(true)),
+        state: Arc::new(RwLock::new('T')),
+        kill_only_with_sigkill: false,
+    }));
+    let res1 = runtime1
+        .stop_process(&proc_id, 3, false)
+        .expect("resumed and stopped");
+    assert!(res1);
+    assert_eq!(*sigs1.read().unwrap(), vec![18, 15]);
+
+    // Case 2: Force stop (`timeout=0, allow_force=true`) immediately escalates to SIGKILL (9)
+    let sigs2 = Arc::new(RwLock::new(Vec::new()));
+    let runtime2 = LinuxRuntime::with_launcher(Box::new(JobStoppedOrStubbornLauncher {
+        signals: sigs2.clone(),
+        is_alive: Arc::new(RwLock::new(true)),
+        state: Arc::new(RwLock::new('S')),
+        kill_only_with_sigkill: true,
+    }));
+    let res2 = runtime2
+        .stop_process(&proc_id, 0, true)
+        .expect("force kill succeeds");
+    assert!(!res2, "force escalation must return Ok(false)");
+    assert_eq!(*sigs2.read().unwrap(), vec![9]);
+
+    // Case 3: Graceful timeout with `allow_force=true` escalates SIGTERM -> SIGQUIT -> SIGKILL (9)
+    let sigs3 = Arc::new(RwLock::new(Vec::new()));
+    let runtime3 = LinuxRuntime::with_launcher(Box::new(JobStoppedOrStubbornLauncher {
+        signals: sigs3.clone(),
+        is_alive: Arc::new(RwLock::new(true)),
+        state: Arc::new(RwLock::new('S')),
+        kill_only_with_sigkill: true,
+    }));
+    let res3 = runtime3
+        .stop_process(&proc_id, 1, true)
+        .expect("timeout escalation succeeds");
+    assert!(!res3, "timeout force escalation must return Ok(false)");
+    assert_eq!(*sigs3.read().unwrap(), vec![15, 3, 9]);
 }

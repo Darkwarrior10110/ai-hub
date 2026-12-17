@@ -2983,14 +2983,25 @@ fn test_regression_kimi_catalog_metadata_and_store_id() {
     }
 
     match &spec.linux_source {
-        Some(InstallSource::LinuxPackage {
-            package_name,
-            method,
+        Some(InstallSource::DirectDownload {
+            url,
+            allowed_hosts,
+            expected_filename,
+            is_third_party,
+            ..
         }) => {
-            assert_eq!(package_name, "kimi-desktop");
-            assert_eq!(method, "snap");
+            assert_eq!(
+                url,
+                "https://github.com/bigjoe420/kimi-desktop-linux/releases/download/v0.1.4/Kimi_0.1.4_amd64.AppImage"
+            );
+            assert!(allowed_hosts.contains(&"github.com".to_string()));
+            assert_eq!(expected_filename, "Kimi_0.1.4_amd64.AppImage");
+            assert!(*is_third_party);
         }
-        other => panic!("Expected LinuxPackage snap for Kimi, got {:?}", other),
+        other => panic!(
+            "Expected DirectDownload AppImage for Kimi linux_source, got {:?}",
+            other
+        ),
     }
 
     assert!(spec.candidate_executables.contains(&"kimi.exe".to_string()));

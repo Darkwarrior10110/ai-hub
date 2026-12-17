@@ -641,6 +641,18 @@
   box-shadow: none;
 }
 
+.fleet-launch-btn.install {
+  background: #059669;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 1px 3px rgba(5, 150, 105, 0.25);
+}
+
+.fleet-launch-btn.install:hover:not(:disabled) {
+  background: #047857;
+  box-shadow: 0 3px 8px rgba(5, 150, 105, 0.35);
+}
+
 .fleet-actions-row {
   display: flex;
   align-items: center;

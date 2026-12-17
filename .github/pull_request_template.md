@@ -32,7 +32,7 @@ Please describe the checks and tests you ran:
 
 - [ ] `npm --prefix apps/desktop test` (Vitest frontend tests pass)
 - [ ] `npm --prefix apps/desktop run lint` (ESLint checks pass)
-- [ ] `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` (Rust unit & integration tests pass)
+- [ ] `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets` (Rust unit & integration tests pass)
 - [ ] `cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml` (Rust formatting passes)
 - [ ] Manual testing on host OS (describe below):
 

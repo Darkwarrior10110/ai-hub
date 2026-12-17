@@ -45,12 +45,12 @@ The AI-Hub CLI Installer downloads desktop client installers directly from verif
 - **Host Whitelisting**: Downloads are bound to explicit vendor domains (e.g., `gemini.google`, `dl.google.com`, `github.com` release assets). Lookalike or spoofed domains are blocked.
 - **Bounded Redirect Chains**: HTTP redirect loops and cross-origin protocol downgrades (e.g., HTTPS to HTTP) are blocked.
 
-### 3. Binary Integrity & Authenticode Verification
+### 3. Binary Integrity, GPG Pinning & Signature Verification
 
-Downloaded Windows executable binaries undergo multi-stage integrity validation before execution:
-- **PE Header Verification**: Binaries must contain genuine MS-DOS `MZ` signatures, a valid `PE\0\0` header offset, and recognized architecture flags (`IMAGE_FILE_MACHINE_AMD64`, `IMAGE_FILE_MACHINE_I386`, `IMAGE_FILE_MACHINE_ARM64`). HTML error pages disguised as `.exe` files are rejected.
-- **Digital Signature Checks**: Direct downloads are verified via Windows Authenticode APIs (`WinVerifyTrust`).
-- **Scoped User Consent for Community Builds**: For third-party or community-maintained installers without recognized enterprise signatures (e.g., Grok Desktop by AnRkey), AI-Hub requires explicit, provider-scoped user consent (`--confirm-unverified=grok` or interactive selection). Unsigned binaries are never executed silently.
+Downloaded payloads undergo platform-appropriate integrity checks before execution:
+- **Windows PE & Authenticode Validation**: Binaries must contain genuine MS-DOS `MZ` signatures, a valid `PE\0\0` header offset, and recognized architecture flags (`IMAGE_FILE_MACHINE_AMD64`, `IMAGE_FILE_MACHINE_I386`, `IMAGE_FILE_MACHINE_ARM64`), plus Windows Authenticode (`WinVerifyTrust`) checks where configured. HTML error pages disguised as executables are rejected.
+- **Linux GPG & AppImage ELF64 Validation**: Official Anthropic Claude Desktop APT setup verifies the signing key against fingerprint `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`; AppImage downloads (Kimi) verify ELF64 architecture (`x86_64`), Type-2 `AI\x02` header markers, and minimum size (`>= 10 MB`); `ai-hub-appimage` verifies SHA-256 checksums of the installed `~/.local/bin/ai-hub` binary and refuses to run the GUI or AppImage bootstrap as `root` (delegating only system package commands via `sudo`/`pkexec`).
+- **Scoped User Consent for Community Builds**: For third-party or community-maintained distributions without corporate signatures (e.g., Windows Grok Desktop by AnRkey, Linux Kimi AppImage by `bigjoe420`), AI-Hub requires explicit, provider-scoped user consent. Unverified binaries are never installed silently without consent.
 
 ### 4. Zero Credential & API-Key Collection
 

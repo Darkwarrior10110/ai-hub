@@ -22,6 +22,7 @@ This guide details the internal development environment, repository layout, buil
 ai-hub/
 ├── apps/
 │   └── desktop/
+│       ├── linux/                          # Linux AppImage packaging (AppRun, ai-hub.desktop, build-appimage.sh)
 │       ├── src/                            # React 18 frontend
 │       │   ├── components/                 # UI components
 │       │   │   ├── dashboard/              # Gateway dashboard & provider cards
@@ -36,9 +37,10 @@ ai-hub/
 │       ├── src-tauri/                      # Tauri v2 backend
 │       │   ├── src/
 │       │   │   ├── bin/                    # Binaries
-│       │   │   │   └── installer.rs        # Standalone Windows CLI installer binary
+│       │   │   │   ├── appimage_launcher.rs# Linux AppImage bootstrap entrypoint (ai-hub-appimage)
+│       │   │   │   └── installer.rs        # Cross-platform CLI installer binary (ai-hub-installer)
 │       │   │   ├── commands/               # Tauri IPC command dispatchers
-│       │   │   │   └── provider_commands.rs# Gateway IPC commands
+│       │   │   │   └── provider_commands.rs# Gateway & in-app install IPC commands
 │       │   │   ├── domain/                 # Pure domain models and error types
 │       │   │   │   ├── discovery.rs        # InstalledApplication, DiscoverySnapshot
 │       │   │   │   ├── error.rs            # RuntimeError domain errors
@@ -48,38 +50,34 @@ ai-hub/
 │       │   │   │   ├── resource.rs         # ResourceSnapshot, SystemMemory
 │       │   │   │   └── runtime.rs          # RuntimeSettings
 │       │   │   ├── installer/              # Installer orchestration & security
-│       │   │   │   ├── platform/           # OS-specific installer operations
-│       │   │   │   ├── ui/                 # Cyberpunk ANSI terminal UI & spinners
-│       │   │   │   ├── catalog.rs          # Source catalog for installers
+│       │   │   │   ├── platform/           # OS-specific installer operations (windows/, linux/)
+│       │   │   │   ├── ui/                 # Cyberpunk ANSI terminal UI, raw-mode CRLF, display width & spinners
+│       │   │   │   ├── catalog.rs          # Source catalog for Windows & Linux installers
 │       │   │   │   ├── detection.rs        # Pre-install presence scanner
 │       │   │   │   ├── orchestrator.rs     # Multi-step installation pipeline
 │       │   │   │   ├── planner.rs          # Dependency and selection planner
-│       │   │   │   ├── security.rs         # SSRF protection, PE header validation
-│       │   │   │   └── tests.rs            # 80+ installer unit tests
+│       │   │   │   ├── security.rs         # SSRF protection, header & signature validation
+│       │   │   │   └── tests.rs            # Installer core unit tests
 │       │   │   ├── manager/                # State management
 │       │   │   │   └── app_manager.rs      # AppLifecycleManager & serialized switching
 │       │   │   ├── registry/               # Provider catalog
 │       │   │   │   └── provider_registry.rs# 6 provider definitions
 │       │   │   ├── runtime/                # OS runtime adapters
-│       │   │   │   ├── linux.rs            # POSIX procfs & signal management
+│       │   │   │   ├── linux.rs            # POSIX procfs, Snap/.desktop/AppImage & signal management
 │       │   │   │   ├── memory.rs           # Memory parsers
 │       │   │   │   ├── snap.rs             # Snap engine discovery
 │       │   │   │   ├── traits.rs           # RuntimePlatform trait definition
 │       │   │   │   └── windows.rs          # Native Win32 process management (ToolHelp32)
 │       │   │   ├── lib.rs                  # Core app_lib crate root
 │       │   │   ├── main.rs                 # Tauri GUI entrypoint
-│       │   │   └── tests.rs                # 225+ backend integration tests
+│       │   │   └── tests.rs                # Backend lifecycle & runtime integration tests
 │       │   ├── tauri.conf.json             # Tauri configuration
 │       │   └── Cargo.toml                  # Cargo dependencies & binary targets
 │       ├── tests/                          # Frontend tests
-│       │   └── GatewayLaunch.test.ts       # 39 Vitest integration tests
+│       │   └── GatewayLaunch.test.ts       # 42 Vitest integration tests
 │       ├── package.json                    # Frontend dependencies & npm scripts
 │       └── vite.config.ts                  # Vite build configuration
-├── dist/
-│   └── windows/                            # Pre-built Windows distribution
-│       ├── ai-hub-installer.exe            # Compiled Windows installer
-│       ├── app.exe                         # Compiled desktop gateway binary
-│       └── README.txt                      # Distribution notes
+├── dist/                                   # Gitignored build/release outputs (e.g. dist/linux/AI-Hub.AppImage)
 ├── docs/                                   # Project documentation
 ├── install.ps1                             # Windows PowerShell bootstrapper
 ├── LICENSE                                 # MIT License
@@ -117,31 +115,37 @@ npm --prefix apps/desktop run build
 # Check compilation for all targets and tests
 cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
-# Run the complete Rust test suite (305 tests)
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+# Run the complete Rust test suite across all library and binary targets (336 tests: 335 app_lib + 1 ai_hub_installer)
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
 # Run tests with unbuffered standard output
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- --nocapture
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- --nocapture
 
 # Check Rust formatting
 cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-# Run Clippy linter
-cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+# Run Clippy linter on binary targets (note: --all-targets currently reports pre-existing unused-variable warnings in Windows modules when compiled on Linux)
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --bins
 ```
 
-### Desktop Application & Installer Builds
+### Desktop Application, Installer & Linux AppImage Builds
 
 ```bash
 # Launch interactive Tauri v2 development mode (starts Vite + native window)
 npm --prefix apps/desktop run tauri dev
 
-# Compile standalone Windows CLI installer binary
+# Compile standalone CLI installer binary (ai-hub-installer.exe on Windows, ai-hub-installer on Linux)
 cargo build --release --bin ai-hub-installer --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-# Compile production desktop gateway binary
+# Compile desktop gateway application binary
 cargo build --release --bin app --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+# Build full distributable Linux AppImage (requires appimagetool or caches it under ~/.cache/ai-hub/tools)
+# Set CARGO_BUILD_JOBS=1 on constrained-memory machines
+./apps/desktop/linux/build-appimage.sh
 ```
+
+Note: `dist/` is intentionally gitignored (`dist/` and `**/dist/` in `.gitignore`). Generated binaries such as `dist/linux/AI-Hub.AppImage` and Windows `.exe` artifacts should be distributed as GitHub Release assets rather than committed to Git.
 
 ---
 

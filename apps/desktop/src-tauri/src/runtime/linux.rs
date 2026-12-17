@@ -5,17 +5,25 @@ use super::{
 };
 use crate::domain::{
     discovery::{
-        DiscoverySnapshot, DiscoveryStatus, InstalledApplication, MatchConfidence,
-        ProviderDiscoveryResult,
+        ApplicationSource, DiscoverySnapshot, DiscoveryStatus, InstalledApplication,
+        MatchConfidence, ProviderDiscoveryResult,
     },
     error::RuntimeError,
     launch::{LaunchResult, LaunchStatus},
     lifecycle::{ProcessIdentity, ProcessOwnership},
-    provider::{LaunchType, ProviderDefinition},
+    provider::{LaunchType, ProviderDefinition, ProviderId},
     ResourceSnapshot,
 };
+use crate::installer::platform::linux::{
+    desktop_entry::{
+        default_search_paths, default_xdg_application_dirs, find_desktop_entries_in_dirs,
+        is_disallowed_non_gui_target, is_executable_file, is_native_elf_binary,
+        validate_desktop_entry,
+    },
+    downloader::validate_elf64_appimage,
+};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -83,6 +91,9 @@ pub trait ProcessLauncher: Send + Sync + std::fmt::Debug {
         true
     }
     fn inspect_process(&self, pid: u32) -> Result<ProcessInspection, RuntimeError>;
+    fn read_snap_env_name(&self, _pid: u32) -> Option<String> {
+        None
+    }
     fn send_signal(&self, pid: u32, signal: i32) -> Result<(), RuntimeError>;
     fn get_current_uid(&self) -> u32;
     fn read_meminfo(&self) -> Result<String, RuntimeError>;
@@ -102,14 +113,31 @@ impl ProcessLauncher for OsProcessLauncher {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
+            // Start each desktop app in its own session (setsid) with no controlling terminal so
+            // apps that spawn interactive subshells (e.g. Claude Desktop's `/bin/bash -l -i`)
+            // cannot trigger SIGTTIN/SIGTTOU job-control stops (`State: T`).
+            // Safety: libc::setsid() is async-signal-safe between fork and exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             RuntimeError::LaunchFailed(format!("Failed to spawn process '{executable}': {e}"))
         })?;
+        let pid = child.id();
 
-        Ok(child.id())
+        // Reap exited child handles asynchronously so stopped/closed apps do not persist as zombies.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        Ok(pid)
     }
 
     fn is_running(&self, pid: u32) -> bool {
@@ -204,6 +232,24 @@ impl ProcessLauncher for OsProcessLauncher {
         })
     }
 
+    fn read_snap_env_name(&self, pid: u32) -> Option<String> {
+        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let mut snap_name = None;
+        for entry in bytes.split(|&b| b == 0) {
+            let s = String::from_utf8_lossy(entry);
+            if let Some(val) = s.strip_prefix("SNAP_INSTANCE_NAME=") {
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            } else if let Some(val) = s.strip_prefix("SNAP_NAME=") {
+                if !val.is_empty() {
+                    snap_name = Some(val.to_string());
+                }
+            }
+        }
+        snap_name
+    }
+
     fn send_signal(&self, pid: u32, _signal: i32) -> Result<(), RuntimeError> {
         if pid == 0 || pid > 4_194_304 {
             return Err(RuntimeError::Internal(format!(
@@ -273,6 +319,46 @@ impl LinuxRuntime {
     pub fn with_launcher(launcher: Box<dyn ProcessLauncher>) -> Self {
         Self { launcher }
     }
+
+    fn resume_if_job_stopped(&self, pid: u32) {
+        let is_stopped = self
+            .launcher
+            .inspect_process(pid)
+            .ok()
+            .and_then(|i| i.state)
+            .is_some_and(|s| s == 'T' || s == 't');
+        if is_stopped {
+            #[cfg(unix)]
+            let _ = self.launcher.send_signal(pid, libc::SIGCONT);
+            #[cfg(not(unix))]
+            let _ = self.launcher.send_signal(pid, 18);
+        }
+    }
+
+    fn force_kill_and_wait(&self, pid: u32) -> Result<bool, RuntimeError> {
+        self.resume_if_job_stopped(pid);
+        #[cfg(unix)]
+        self.launcher.send_signal(pid, libc::SIGKILL)?;
+        #[cfg(not(unix))]
+        self.launcher.send_signal(pid, 9)?;
+
+        let force_deadline = Duration::from_secs(3);
+        let force_start = Instant::now();
+        while force_start.elapsed() < force_deadline {
+            if !self.launcher.is_running(pid) {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        if !self.launcher.is_running(pid) {
+            Ok(false)
+        } else {
+            Err(RuntimeError::ShutdownTimeout(format!(
+                "Process PID {pid} did not terminate within force-kill timeout after SIGKILL"
+            )))
+        }
+    }
 }
 
 impl Default for LinuxRuntime {
@@ -306,18 +392,24 @@ impl RuntimePlatform for LinuxRuntime {
         if !is_snap_available() {
             let results = providers
                 .iter()
-                .map(|p| ProviderDiscoveryResult {
-                    provider_id: p.id,
-                    status: DiscoveryStatus::Unavailable,
-                    match_confidence: MatchConfidence::None,
-                    source: None,
-                    matched_package: None,
-                    version: None,
-                    executable_path: None,
-                    details: Some(
-                        "Snap command-line tooling is not installed or available on this system"
-                            .to_string(),
-                    ),
+                .map(|p| {
+                    if let Some((_app, disc)) = discover_non_snap_provider(p) {
+                        disc
+                    } else {
+                        ProviderDiscoveryResult {
+                            provider_id: p.id,
+                            status: DiscoveryStatus::Unavailable,
+                            match_confidence: MatchConfidence::None,
+                            source: None,
+                            matched_package: None,
+                            version: None,
+                            executable_path: None,
+                            details: Some(
+                                "Snap command-line tooling is not installed or available on this system"
+                                    .to_string(),
+                            ),
+                        }
+                    }
                 })
                 .collect();
 
@@ -336,7 +428,19 @@ impl RuntimePlatform for LinuxRuntime {
             Ok(packages) => {
                 let results = providers
                     .iter()
-                    .map(|p| match_provider_against_snaps(p, &packages))
+                    .map(|p| {
+                        let snap_res = match_provider_against_snaps(p, &packages);
+                        if matches!(
+                            snap_res.status,
+                            DiscoveryStatus::Confirmed | DiscoveryStatus::Ambiguous
+                        ) {
+                            snap_res
+                        } else if let Some((_app, non_snap_res)) = discover_non_snap_provider(p) {
+                            non_snap_res
+                        } else {
+                            snap_res
+                        }
+                    })
                     .collect();
 
                 Ok(DiscoverySnapshot {
@@ -352,15 +456,21 @@ impl RuntimePlatform for LinuxRuntime {
                 let error_desc = e.to_string();
                 let results = providers
                     .iter()
-                    .map(|p| ProviderDiscoveryResult {
-                        provider_id: p.id,
-                        status: DiscoveryStatus::Failed,
-                        match_confidence: MatchConfidence::None,
-                        source: None,
-                        matched_package: None,
-                        version: None,
-                        executable_path: None,
-                        details: Some(format!("Snap discovery query failed: {error_desc}")),
+                    .map(|p| {
+                        if let Some((_app, non_snap_res)) = discover_non_snap_provider(p) {
+                            non_snap_res
+                        } else {
+                            ProviderDiscoveryResult {
+                                provider_id: p.id,
+                                status: DiscoveryStatus::Failed,
+                                match_confidence: MatchConfidence::None,
+                                source: None,
+                                matched_package: None,
+                                version: None,
+                                executable_path: None,
+                                details: Some(format!("Snap discovery query failed: {error_desc}")),
+                            }
+                        }
                     })
                     .collect();
 
@@ -410,10 +520,18 @@ impl RuntimePlatform for LinuxRuntime {
             }
         }
 
-        // Fallback: check candidate executables directly (only absolute paths to prevent CWD hijacking)
+        // Next, discover installed non-Snap GUI apps (.desktop entries, Claude Desktop APT/ELF, Kimi AppImage)
+        if let Some((app, _disc)) = discover_non_snap_provider(provider) {
+            return Ok(Some(app));
+        }
+
+        // Fallback: check candidate executables directly (only absolute non-CLI paths to prevent CWD/CLI hijacking)
         for exe in &provider.candidate_executables {
             let p = Path::new(exe);
-            if p.is_absolute() && p.exists() {
+            if p.is_absolute()
+                && p.exists()
+                && !is_disallowed_non_gui_target(exe, Some(p), provider.id)
+            {
                 return Ok(Some(InstalledApplication {
                     provider_id: provider.id,
                     display_name: provider.name.clone(),
@@ -524,8 +642,10 @@ impl RuntimePlatform for LinuxRuntime {
                 "Application successfully spawned via {} with PID {}",
                 match app.launch_type {
                     LaunchType::Snap => "Snap",
+                    LaunchType::AppImage => "AppImage",
+                    LaunchType::DesktopEntry => "Desktop Launcher",
                     LaunchType::Executable => "Native Executable",
-                    _ => "OS Launcher",
+                    LaunchType::WindowsApp => "OS Launcher",
                 },
                 pid
             )),
@@ -551,7 +671,7 @@ impl RuntimePlatform for LinuxRuntime {
         &self,
         process: &ProcessIdentity,
         graceful_timeout_secs: u32,
-        _allow_force: bool,
+        allow_force: bool,
     ) -> Result<bool, RuntimeError> {
         if !process.ownership.can_terminate() {
             return Err(RuntimeError::ProcessOwnershipUnknown(format!(
@@ -564,7 +684,13 @@ impl RuntimePlatform for LinuxRuntime {
             return Ok(true);
         }
 
-        // Phase 1: Deliver SIGTERM (signal 15) for standard graceful shutdown
+        if graceful_timeout_secs == 0 && allow_force {
+            return self.force_kill_and_wait(process.pid);
+        }
+
+        // Phase 1: Resume any job-control-stopped process (`State: T`) so termination signals are
+        // delivered immediately instead of remaining queued, then send SIGTERM (signal 15).
+        self.resume_if_job_stopped(process.pid);
         self.launcher.send_signal(process.pid, 15)?;
 
         let start = Instant::now();
@@ -584,6 +710,7 @@ impl RuntimePlatform for LinuxRuntime {
         // with preventDefault to minimize to tray) did not exit on SIGTERM.
         // Deliver SIGQUIT (signal 3) for graceful quit without SIGKILL.
         if self.launcher.is_running(process.pid) {
+            self.resume_if_job_stopped(process.pid);
             let _ = self.launcher.send_signal(process.pid, 3);
         }
 
@@ -596,13 +723,17 @@ impl RuntimePlatform for LinuxRuntime {
         }
 
         if !self.launcher.is_running(process.pid) {
-            Ok(true)
-        } else {
-            Err(RuntimeError::ShutdownTimeout(format!(
-                "Process PID {} did not terminate within {} seconds after graceful termination signals",
-                process.pid, graceful_timeout_secs
-            )))
+            return Ok(true);
         }
+
+        if allow_force {
+            return self.force_kill_and_wait(process.pid);
+        }
+
+        Err(RuntimeError::ShutdownTimeout(format!(
+            "Process PID {} did not terminate within {} seconds after graceful termination signals",
+            process.pid, graceful_timeout_secs
+        )))
     }
 
     fn validate_process(
@@ -643,6 +774,57 @@ impl RuntimePlatform for LinuxRuntime {
             is_process_matching_provider(&inspection, provider, process.executable_path.as_deref());
 
         if !matches {
+            let is_tracked_snap = process
+                .executable_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("/snap/"));
+            let is_bootstrap_exe = inspection.exe_path.is_none()
+                || inspection
+                    .exe_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+                    .is_some_and(|n| {
+                        matches!(
+                            n.to_lowercase().as_str(),
+                            "snap"
+                                | "snap-confine"
+                                | "snap-exec"
+                                | "snapctl"
+                                | "snapd"
+                                | "bash"
+                                | "sh"
+                                | "dash"
+                        )
+                    });
+
+            if is_tracked_snap && is_bootstrap_exe && process.start_time_ticks.is_some() {
+                if let Some(env_snap) = self.launcher.read_snap_env_name(process.pid) {
+                    if provider
+                        .candidate_snap_names
+                        .iter()
+                        .any(|cand| cand.eq_ignore_ascii_case(&env_snap))
+                    {
+                        return Ok(true);
+                    }
+                }
+
+                // During kernel execve (e.g. snap-exec -> bash command-chain), /proc/<pid>/cmdline
+                // and environ can briefly appear empty. Because UID and creation ticks already passed,
+                // report Unresolved (Internal) instead of hard IdentityMismatch so state isn't corrupted.
+                if inspection
+                    .cmdline
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    return Err(RuntimeError::Internal(format!(
+                        "Process PID {} cmdline temporarily unavailable during Snap execve transition",
+                        process.pid
+                    )));
+                }
+            }
+
             return Err(RuntimeError::ProcessVerificationFailed(format!(
                 "Process PID {} (comm: {:?}, exe: {:?}) does not match provider definition {}",
                 process.pid,
@@ -698,19 +880,301 @@ impl RuntimePlatform for LinuxRuntime {
     }
 }
 
+fn query_dpkg_version(package: &str) -> Option<String> {
+    let output = std::process::Command::new("dpkg-query")
+        .args(["-W", "-f=${Status}\t${Version}\n", package])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (status, ver) = stdout.trim().split_once('\t')?;
+    if status.contains("install ok installed") && !ver.is_empty() {
+        Some(ver.to_string())
+    } else {
+        None
+    }
+}
+
+fn kimi_user_appimage_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("ai-hub/apps/kimi");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".local/share/ai-hub/apps/kimi")
+}
+
+/// Discovers Linux desktop applications installed outside Snap (.desktop launchers,
+/// official Anthropic Claude Desktop APT/ELF binary, and per-user Kimi AppImage bundles).
+pub fn discover_non_snap_provider(
+    provider: &ProviderDefinition,
+) -> Option<(InstalledApplication, ProviderDiscoveryResult)> {
+    let search_paths = default_search_paths();
+    let app_dirs = default_xdg_application_dirs();
+    let desktop_entries = find_desktop_entries_in_dirs(&provider.candidate_desktop_ids, &app_dirs);
+
+    for entry in desktop_entries {
+        if let Ok(resolved) = validate_desktop_entry(&entry, &search_paths, provider.id) {
+            // Skip Snap desktop entries here so Snap packages keep Snap metadata precedence when active.
+            let path_str = entry.path.to_string_lossy();
+            let res_str = resolved.to_string_lossy();
+            if path_str.contains("/snapd/desktop/applications/") || res_str.starts_with("/snap/") {
+                continue;
+            }
+
+            if provider.id == ProviderId::Claude && !is_native_elf_binary(&resolved) {
+                continue;
+            }
+
+            let is_appimage = res_str.to_lowercase().ends_with(".appimage");
+            if is_appimage
+                && validate_elf64_appimage(&resolved, std::env::consts::ARCH, 64).is_err()
+            {
+                continue;
+            }
+
+            let (launch_type, source) = if is_appimage {
+                (LaunchType::AppImage, ApplicationSource::AppImage)
+            } else {
+                (LaunchType::DesktopEntry, ApplicationSource::DesktopEntry)
+            };
+
+            let version = entry.version.clone().or_else(|| {
+                if provider.id == ProviderId::Claude {
+                    query_dpkg_version("claude-desktop")
+                } else {
+                    None
+                }
+            });
+
+            let matched_package = if provider.id == ProviderId::Claude {
+                Some("claude-desktop".to_string())
+            } else if is_appimage {
+                resolved
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| Some(entry.desktop_id.clone()))
+            } else {
+                Some(entry.desktop_id.clone())
+            };
+
+            let exe_string = resolved.to_string_lossy().to_string();
+            let details = format!(
+                "Detected {} GUI via desktop entry '{}'",
+                provider.name,
+                entry.path.display()
+            );
+
+            let app = InstalledApplication {
+                provider_id: provider.id,
+                display_name: provider.name.clone(),
+                version: version.clone(),
+                launch_type,
+                executable_path: exe_string.clone(),
+                launch_args: Vec::new(),
+                icon_path: entry.icon.clone(),
+                package_id: matched_package.clone(),
+            };
+
+            let disc = ProviderDiscoveryResult {
+                provider_id: provider.id,
+                status: DiscoveryStatus::Confirmed,
+                match_confidence: MatchConfidence::Confirmed,
+                source: Some(source),
+                matched_package,
+                version,
+                executable_path: Some(exe_string),
+                details: Some(details),
+            };
+
+            return Some((app, disc));
+        }
+    }
+
+    // Fallback direct path checks for Claude Desktop official APT binary & Kimi per-user AppImage.
+    if provider.id == ProviderId::Claude {
+        for cand in [
+            "/usr/bin/claude-desktop",
+            "/usr/lib/claude-desktop/claude-desktop",
+            "/usr/local/bin/claude-desktop",
+        ] {
+            let p = Path::new(cand);
+            if is_executable_file(p) && is_native_elf_binary(p) {
+                let exe_string = p.to_string_lossy().to_string();
+                let version = query_dpkg_version("claude-desktop");
+                let pkg = Some("claude-desktop".to_string());
+                let details = format!("Detected Claude Desktop native binary at {exe_string}");
+                return Some((
+                    InstalledApplication {
+                        provider_id: ProviderId::Claude,
+                        display_name: provider.name.clone(),
+                        version: version.clone(),
+                        launch_type: LaunchType::DesktopEntry,
+                        executable_path: exe_string.clone(),
+                        launch_args: Vec::new(),
+                        icon_path: None,
+                        package_id: pkg.clone(),
+                    },
+                    ProviderDiscoveryResult {
+                        provider_id: ProviderId::Claude,
+                        status: DiscoveryStatus::Confirmed,
+                        match_confidence: MatchConfidence::Confirmed,
+                        source: Some(ApplicationSource::DesktopEntry),
+                        matched_package: pkg,
+                        version,
+                        executable_path: Some(exe_string),
+                        details: Some(details),
+                    },
+                ));
+            }
+        }
+    } else if provider.id == ProviderId::Kimi {
+        let dir = kimi_user_appimage_dir();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if !name.starts_with('.')
+                    && name.to_lowercase().ends_with(".appimage")
+                    && is_executable_file(&path)
+                    && validate_elf64_appimage(&path, std::env::consts::ARCH, 64).is_ok()
+                {
+                    let exe_string = path.to_string_lossy().to_string();
+                    let pkg = Some(name.to_string());
+                    let details = format!("Detected Kimi AppImage at {exe_string}");
+                    return Some((
+                        InstalledApplication {
+                            provider_id: ProviderId::Kimi,
+                            display_name: provider.name.clone(),
+                            version: Some("0.1.4".to_string()),
+                            launch_type: LaunchType::AppImage,
+                            executable_path: exe_string.clone(),
+                            launch_args: Vec::new(),
+                            icon_path: None,
+                            package_id: pkg.clone(),
+                        },
+                        ProviderDiscoveryResult {
+                            provider_id: ProviderId::Kimi,
+                            status: DiscoveryStatus::Confirmed,
+                            match_confidence: MatchConfidence::Confirmed,
+                            source: Some(ApplicationSource::AppImage),
+                            matched_package: pkg,
+                            version: Some("0.1.4".to_string()),
+                            executable_path: Some(exe_string),
+                            details: Some(details),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn is_cli_or_non_desktop_process(inspection: &ProcessInspection, provider_id: ProviderId) -> bool {
+    let exe_lower = inspection
+        .exe_path
+        .as_deref()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let cmd_lower = inspection
+        .cmdline
+        .as_deref()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let comm_lower = inspection
+        .comm
+        .as_deref()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+
+    let is_node_cli = exe_lower.contains("/.nvm/")
+        || exe_lower.contains("/node_modules/")
+        || cmd_lower.contains("/.nvm/")
+        || cmd_lower.contains("/node_modules/")
+        || cmd_lower.contains("@anthropic-ai/claude-code")
+        || cmd_lower.contains("@google/gemini-cli");
+
+    if is_node_cli
+        && !exe_lower.contains("/snap/")
+        && !exe_lower.contains("/usr/lib/claude-desktop/")
+        && !exe_lower.ends_with(".appimage")
+    {
+        return true;
+    }
+
+    if provider_id == ProviderId::Claude {
+        let is_claude_desktop = exe_lower.contains("claude-desktop")
+            || exe_lower.contains("/usr/lib/claude-desktop/")
+            || cmd_lower.contains("claude-desktop")
+            || cmd_lower.contains("com.anthropic.claude")
+            || comm_lower == "claude-desktop";
+        if !is_claude_desktop && (comm_lower == "claude" || exe_lower.ends_with("/claude")) {
+            return true;
+        }
+    }
+
+    if provider_id == ProviderId::Gemini {
+        let is_gemini_desktop = exe_lower.contains("/snap/gemini-desktop")
+            || exe_lower.contains("gemini-desktop")
+            || cmd_lower.contains("gemini-desktop")
+            || comm_lower == "gemini-desktop";
+        if !is_gemini_desktop && (comm_lower == "gemini" || exe_lower.ends_with("/gemini")) {
+            return true;
+        }
+    }
+
+    false
+}
+
 pub fn is_process_matching_provider(
     inspection: &ProcessInspection,
     provider: &ProviderDefinition,
     recorded_exe_path: Option<&str>,
 ) -> bool {
+    if is_cli_or_non_desktop_process(inspection, provider.id) {
+        return false;
+    }
+
     let mut candidates = Vec::new();
     for snap in &provider.candidate_snap_names {
         candidates.push(snap.to_lowercase());
     }
     for exe in &provider.candidate_executables {
-        candidates.push(exe.to_lowercase());
+        let lower = exe.to_lowercase();
+        if (provider.id == ProviderId::Claude && lower == "claude")
+            || (provider.id == ProviderId::Gemini && lower == "gemini")
+        {
+            continue;
+        }
+        candidates.push(lower);
     }
-    candidates.push(provider.id.as_str().to_lowercase());
+    match provider.id {
+        ProviderId::Claude => {
+            candidates.push("claude-desktop".to_string());
+            candidates.push("com.anthropic.claude".to_string());
+        }
+        ProviderId::Kimi => {
+            candidates.push("kimi-desktop-linux".to_string());
+            candidates.push("kimi_0.1.4_amd64.appimage".to_string());
+        }
+        ProviderId::ChatGPT => {
+            candidates.push("chatgpt-desktop-linux".to_string());
+        }
+        _ => {}
+    }
+    if provider.id != ProviderId::Claude && provider.id != ProviderId::Gemini {
+        candidates.push(provider.id.as_str().to_lowercase());
+    }
 
     // 1. Check comm
     if let Some(comm) = &inspection.comm {
@@ -733,6 +1197,12 @@ pub fn is_process_matching_provider(
                     return true;
                 }
             }
+            if provider.id == ProviderId::Kimi
+                && file_lower.contains("kimi")
+                && file_lower.ends_with(".appimage")
+            {
+                return true;
+            }
         }
         for snap in &provider.candidate_snap_names {
             let snap_marker = format!("/snap/{}/", snap.to_lowercase());
@@ -740,6 +1210,12 @@ pub fn is_process_matching_provider(
             if exe_lower.contains(&snap_marker) || exe_lower.contains(&snap_bin_marker) {
                 return true;
             }
+        }
+        if provider.id == ProviderId::Claude && exe_lower.contains("/usr/lib/claude-desktop/") {
+            return true;
+        }
+        if provider.id == ProviderId::Kimi && exe_lower.contains("/.mount_kimi") {
+            return true;
         }
         if let Some(recorded) = recorded_exe_path {
             if exe_str == recorded {
@@ -751,6 +1227,15 @@ pub fn is_process_matching_provider(
     // 3. Check cmdline
     if let Some(cmdline) = &inspection.cmdline {
         let cmdline_lower = cmdline.to_lowercase();
+        if provider.id == ProviderId::Claude
+            && (cmdline_lower.contains("/usr/lib/claude-desktop/")
+                || cmdline_lower.contains("com.anthropic.claude"))
+        {
+            return true;
+        }
+        if provider.id == ProviderId::Kimi && cmdline_lower.contains("/.mount_kimi") {
+            return true;
+        }
         for snap in &provider.candidate_snap_names {
             let snap_marker = format!("/snap/{}/", snap.to_lowercase());
             let snap_bin_marker = format!("/snap/bin/{}", snap.to_lowercase());
@@ -764,6 +1249,55 @@ pub fn is_process_matching_provider(
                 let tok_path = Path::new(tok);
                 if let Some(name) = tok_path.file_name().and_then(|n| n.to_str()) {
                     if name == cand {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Match Snap confinement/execution bootstrap stages (snap -> snap-confine -> snap-exec)
+        // where /proc/<pid>/exe may be unreadable (setuid snap-confine) or point to snapctl/snapd
+        // and cmdline passes the snap security tag / app identifier (e.g. snap.<name>.<app>).
+        let is_snap_launcher_comm = matches!(
+            inspection.comm.as_deref().map(str::to_lowercase).as_deref(),
+            Some("snap" | "snap-confine" | "snap-exec")
+        );
+        let is_snap_launcher_exe = inspection
+            .exe_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+            .map(|n| {
+                matches!(
+                    n.to_lowercase().as_str(),
+                    "snap" | "snap-confine" | "snap-exec" | "snapctl" | "snapd"
+                )
+            })
+            .unwrap_or(false);
+        let mut cmd_tokens = cmdline_lower.split_whitespace();
+        let first_cmd_tok_is_snap = cmd_tokens
+            .next()
+            .and_then(|t| Path::new(t).file_name().and_then(|n| n.to_str()))
+            .map(|n| {
+                matches!(n, "snap" | "snap-confine" | "snap-exec")
+                    || provider
+                        .candidate_snap_names
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(n))
+            })
+            .unwrap_or(false);
+
+        if (is_snap_launcher_comm || is_snap_launcher_exe) && first_cmd_tok_is_snap {
+            for tok in cmd_tokens {
+                for snap in &provider.candidate_snap_names {
+                    let snap_lower = snap.to_lowercase();
+                    let snap_tag = format!("snap.{snap_lower}");
+                    let snap_tag_prefix = format!("snap.{snap_lower}.");
+                    let app_prefix = format!("{snap_lower}.");
+                    if tok == snap_tag
+                        || tok.starts_with(&snap_tag_prefix)
+                        || tok == snap_lower
+                        || tok.starts_with(&app_prefix)
+                    {
                         return true;
                     }
                 }

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+
+#### Linux AppImage Distribution (`AI-Hub.AppImage`)
+- **First-Run & Persistent Launcher (`ai-hub-appimage`, `appimage_bootstrap.rs`, `appimage_state.rs`)**:
+  - Added single distributable Linux `x86_64` Type-2 AppImage packaging script ([`apps/desktop/linux/build-appimage.sh`](apps/desktop/linux/build-appimage.sh)) with `AppRun` and `ai-hub.desktop`.
+  - First launch detects missing/incomplete installation metadata, acquires an exclusive lock (`$XDG_STATE_HOME/ai-hub/install.lock`), opens a visible terminal emulator when started from a graphical file manager, validates GTK/WebKit2GTK/`curl`/`gpg` prerequisites, runs `ai-hub-installer`, installs `~/.local/bin/ai-hub` and `~/.local/share/applications/ai-hub.desktop` atomically, records SHA-256 installation metadata, and launches the AI-Hub GUI strictly as the regular logged-in user (never as root).
+  - Subsequent launches verify binary/metadata integrity and launch `~/.local/bin/ai-hub` directly without opening a terminal, invoking the installer, requesting `sudo`, or reinstalling providers.
+  - Supports `--help`, `--version`, `--check-install`, and forwarding initial installer flags (`-a`, `-p`, `-y`, `--confirm-unverified`, `--dry-run`).
+
+#### Complete Six-Provider Linux Support & In-App Installer
+- **Updated Linux Installer Catalog & Detection (`installer/platform/linux/`)**:
+  - **ChatGPT**: Installs via Snap (`chatgpt-desktop-linux`) while recognizing pre-existing `chatgpt-desktop` and `.desktop` entries.
+  - **Claude Desktop**: Installs the official Anthropic signed APT package (`claude-desktop`) from `https://downloads.claude.ai/claude-desktop/apt/stable` with GPG key fingerprint verification (`31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`) on Debian 12+ / Ubuntu 22.04+ / derivatives (`amd64`/`arm64`), excluding non-GUI CLI targets during detection.
+  - **Gemini**: Installs via Snap (`gemini-desktop`) and detects `.desktop`/Snap entries.
+  - **Grok**: Installs community Snap edge build (`grok-desktop --edge`).
+  - **Perplexity**: Installs via Snap (`perplexity-desktop`) and detects `.desktop`/Snap entries.
+  - **Kimi**: Installs community `x86_64` AppImage (`Kimi_0.1.4_amd64.AppImage` from `bigjoe420/kimi-desktop-linux`, third-party consent-gated) with HTTPS/SSRF + ELF64 Type-2 validation into `~/.local/share/ai-hub/apps/kimi/` and creates `ai-hub-kimi.desktop`.
+- **In-App Dashboard Installation (`install_provider` IPC & `GatewayDashboard.tsx`)**: Added GUI install trigger that reconciles existing installations first (`AlreadyInstalled`) and invokes platform installation only when missing.
+- **Linux Runtime Reconciliation (`runtime/linux.rs`)**: Improved process/Snap/AppImage/Claude Desktop detection, launch adoption, and verified shutdown reconciliation without modifying Windows production code.
+
+### Fixed
+
+#### Linux TUI Raw-Mode Rendering & Security Notice Width
+- **CRLF Raw-Mode Line Endings (`installer/ui/selection.rs`)**: Normalized selection frame line endings to CRLF (`\r\n`) during raw-mode printing (`#[cfg(not(windows))]`) while keeping `format_selection_box()` and Windows behavior unchanged, preventing displaced borders and misaligned rows when `OPOST` is disabled on Linux PTYs.
+- **Display-Width Padding (`installer/ui/mod.rs`, `bin/installer.rs`)**: Added ANSI-aware `terminal_display_width()` and updated `format_security_notice_box()` to compute column padding using terminal display width instead of UTF-8 byte length (fixing multi-byte symbol misalignment such as `▲ SECURITY NOTICE`).
+- **Regression Coverage (`libc::openpty`)**: Added Linux PTY regression test `test_linux_pty_raw_mode_crlf_redraw_and_termios_restore` and binary unit test `test_security_notice_box_aligns_multibyte_header_by_display_width`, bringing verified counts to **336 Rust tests** (`335 app_lib` + `1 ai_hub_installer`) and **42 Vitest tests**.
+
+---
+
 ## [0.1.0] - 2026-11-26
 
 ### Initial Public Release

@@ -15,19 +15,27 @@ AI-Hub's test coverage spans three primary tiers:
 
 ## 2. Verification Record
 
-### 2.1. Newly Executed Checks (Current Session)
+### 2.1. Newly Executed Checks (Current Linux Host & AppImage Verification)
 
-The following verification commands were executed directly against the current repository state:
+The following verification commands were executed directly against the current repository state on Parrot OS 7.3 (`x86_64`):
 
-| Check | Tool / Framework | Command Executed | Result | Duration |
+| Check | Tool / Framework | Command Executed | Result | Scope / Notes |
 |---|---|---|---|---|
-| **Frontend Tests** | Vitest v4.1.11 | `npm --prefix apps/desktop test` | **39 passed** (1 file, 39 tests) | 0.96s |
-| **Rust Unit & Integration Tests** | Cargo test / `app_lib` | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` | **305 passed** (0 failed, 1 ignored) | 11.24s |
-| **Installer Dry-Run Verification** | Windows CLI Binary | `.\dist\windows\ai-hub-installer.exe --dry-run -a` | **Success** (detected all 6 providers on host) | 1.12s |
-| **Installer Help & CLI Flags** | Windows CLI Binary | `.\dist\windows\ai-hub-installer.exe --help` | **Success** (clean usage output and provider list) | 0.85s |
+| **Frontend Tests** | Vitest v4.1.11 | `npm --prefix apps/desktop test` | **42 passed** (1 file, `1.40s`) | Domain contracts, switching, reconciliation, Phase 3 fixes, in-app `install_provider` |
+| **Frontend Lint** | ESLint | `npm --prefix apps/desktop run lint` | **Passed** (`exit 0`) | TypeScript & React hooks/lint rules |
+| **Rust Core (`app_lib`)** | Cargo test | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -j 1` | **335 passed** (0 failed, 0 ignored, `24.03s`) | Win32/Linux mocks & runtime, Snap/APT/AppImage tests, `libc::openpty` TUI CRLF & termios checks |
+| **Rust Installer (`ai_hub_installer`)** | Cargo test | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -j 1` | **1 passed** (0 failed) | `test_security_notice_box_aligns_multibyte_header_by_display_width` |
+| **Rust Formatting & Bin Clippy** | `rustfmt` / `clippy` | `cargo fmt --check` & `cargo clippy --bins -j 1` | **Passed** (`0` errors) | `--bins` clean (`app_lib` retains 16 pre-existing warnings) |
+| **Linux AppImage Build** | `build-appimage.sh` | `CARGO_BUILD_JOBS=1 ./apps/desktop/linux/build-appimage.sh` | **Passed** (`4m 48s`) | Built `dist/linux/AI-Hub.AppImage` (Type-2 ELF64, offset `944632`, payload SHA-256 parity verified) |
+| **Packaged AppImage PTY Check** | Python `pty.openpty()` (`30x113`) | Extracted `usr/bin/ai-hub-installer` in isolated `$HOME` PTY | **Passed** (`exit 130` on `'q'`) | Verified `OPOST == 0`, `15` CRLF endings / `0` bare LF on draw & `'j'` redraw, termios restored |
 
-### 2.2. Historical Test Benchmarks (Prior Milestones)
+*Verification Scope Note:* All interactive Linux TUI rendering checks were executed through automated PTY harnesses (`libc::openpty` and Python `pty.openpty()`); live visual inspection inside a desktop Konsole window was not performed during these automated runs. No fresh native Windows host build or runtime execution was run in this Linux cycle.
 
+### 2.2. Historical Windows Integration Benchmarks (`v0.1.0` Baseline)
+
+The following verification results were previously captured on a Windows 11 (`x86_64`) host at the `v0.1.0` release baseline:
+
+- **v0.1.0 Windows Baseline Suites**: `305 passed` (`cargo test --lib`), `39 passed` (`vitest`), `.\dist\windows\ai-hub-installer.exe --dry-run -a` (`6/6` Windows providers detected), `.\dist\windows\ai-hub-installer.exe --help`.
 - **Live Sequential Switching Test**: Validated sequential switching on Windows across Kimi -> ChatGPT -> Claude with verified companion process termination and zero PID reuse collisions.
 - **Live Six-Provider Windows Lifecycle Test**: Validated full discovery, launch, tracking, and shutdown across all 6 desktop providers (ChatGPT, Claude, Kimi, Gemini, Perplexity Comet, Grok Desktop).
 
@@ -35,7 +43,7 @@ The following verification commands were executed directly against the current r
 
 ## 3. Detailed Test Catalog
 
-### 3.1. Frontend Vitest Tests (`tests/GatewayLaunch.test.ts` — 39 Tests)
+### 3.1. Frontend Vitest Tests (`tests/GatewayLaunch.test.ts` — 42 Tests)
 
 - **Domain Structure & Contract Validation**:
   - `should validate LaunchResult contract structure`
@@ -70,7 +78,12 @@ The following verification commands were executed directly against the current r
   - `Bug F: should cleanly report Installed and clear process when Kimi stop succeeds`
   - `Bug F: should reject stop and preserve running UI truth when Kimi termination fails or times out`
 
-### 3.2. Rust Backend Tests (`src-tauri/src/tests.rs` — 225+ Tests)
+- **Provider Catalog & In-App Installation (`42` total Vitest tests)**:
+  - `should return all six providers in non-Tauri fallback catalog metadata and discovery`
+  - `should reject installProvider when Tauri native runtime is unavailable`
+  - `should invoke install_provider and propagate AlreadyInstalled, Success, and Failed outcomes`
+
+### 3.2. Rust Backend & Linux AppImage / TUI Tests (`src-tauri/src/tests.rs` & `installer/platform/linux/tests.rs` — 335 `app_lib` + 1 `ai_hub_installer`)
 
 - **State Machine & Lifecycle**:
   - `test_state_transitions_installed_starting_running_stopping_installed`
@@ -95,7 +108,7 @@ The following verification commands were executed directly against the current r
   - `test_windows_runtime_stop_uncooperative_times_out_when_force_disabled`
   - `test_live_switch_kimi_chatgpt_claude`
 
-### 3.3. Installer Engine Tests (`src-tauri/src/installer/tests.rs` — 80+ Tests)
+### 3.3. Installer Engine & Linux TUI Regression Tests (`src-tauri/src/installer/` & `src/bin/installer.rs`)
 
 - **Security & Network Filters**:
   - `test_priority_1_gemini_google_accepted`
@@ -120,4 +133,8 @@ The following verification commands were executed directly against the current r
   - `test_bug_a_store_installer_default_timeout_120s`
   - `test_bug_a_planner_deduplicates_duplicate_provider_selections`
   - `test_orchestrator_end_to_end_skips_installed_and_installs_missing`
-  - `test_planner_skips_installed_installs_missing_prompts_uncertain`
+  - **Linux TUI Raw-Mode & Display-Width Regressions**:
+  - `installer::ui::tests::test_terminal_display_width_handles_symbols_ansi_and_cjk`
+  - `installer::ui::selection::tests::test_format_raw_mode_frame_normalizes_lf_to_crlf_idempotently`
+  - `installer::ui::selection::tests::test_linux_pty_raw_mode_crlf_redraw_and_termios_restore` (`libc::openpty` end-to-end raw-mode CRLF, redraw, error fallback, and termios restoration)
+  - `tests::test_security_notice_box_aligns_multibyte_header_by_display_width` (`ai_hub_installer` bin target)

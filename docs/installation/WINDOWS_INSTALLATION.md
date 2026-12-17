@@ -25,7 +25,9 @@ AI-Hub provides three streamlined deployment methods on Windows:
 
 ## 3. Option A: Interactive CLI Installer
 
-The standalone installer binary is located in the `dist\windows` distribution directory:
+The standalone Windows installer binary can be obtained from the GitHub Releases page or built from source (`cargo build --release --bin ai-hub-installer --manifest-path apps/desktop/src-tauri/Cargo.toml`) into `dist\windows\` (`dist/` is gitignored and not committed to the Git repository).
+
+*Note:* The Linux `AI-Hub.AppImage` package is exclusively for Linux `x86_64` systems; Windows deployments continue using `install.ps1`, `ai-hub-installer.exe`, and `app.exe`.
 
 ```powershell
 .\dist\windows\ai-hub-installer.exe
